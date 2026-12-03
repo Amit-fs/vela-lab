@@ -1,0 +1,9 @@
+//@version=5
+strategy("BT verify Donchian XRP 4h", overlay=true, initial_capital=10000, default_qty_type=strategy.percent_of_equity, default_qty_value=100, commission_type=strategy.commission.percent, commission_value=0.075, slippage=2, pyramiding=1)
+inRange = time >= 1709899200000
+up = ta.highest(high, 90)
+xdn = ta.lowest(low, 5)
+plot(up, "Upper", color.teal, style=plot.style_stepline)
+ep = strategy.position_size > 0 ? strategy.position_avg_price : up + syminfo.mintick
+strategy.entry("Long", strategy.long, stop = inRange ? up + syminfo.mintick : 1e10)
+strategy.exit("X", "Long", stop = math.max(xdn, ep * 0.98), limit = ep * 1.06)

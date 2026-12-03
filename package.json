@@ -1,0 +1,43 @@
+{
+  "name": "vela-lab",
+  "version": "0.1.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --port 5199 --host 127.0.0.1",
+    "build": "tsc --noEmit && vite build && node scripts/build-cli.mjs",
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "search": "tsx scripts/search.ts",
+    "backtest": "tsx scripts/backtest.ts",
+    "magnify": "tsx scripts/magnify.ts",
+    "prepack": "npm run build"
+  },
+  "devDependencies": {
+    "@luxalgo/vela": "^0.11.0",
+    "@types/node": "^20.17.9",
+    "@types/ws": "^8.18.2",
+    "esbuild": "^0.21.5",
+    "playwright": "^1.49.1",
+    "tsx": "^4.19.2",
+    "typescript": "^5.6.3",
+    "vite": "^5.4.11",
+    "vitest": "^2.1.8",
+    "ws": "^8.18.0"
+  },
+  "description": "Always-on crypto strategy search with a local backtesting UI, Claude MCP and TradingView Desktop link.",
+  "license": "Apache-2.0",
+  "bin": {
+    "vela-lab": "bin/vela-lab.mjs"
+  },
+  "files": [
+    "bin",
+    "dist",
+    "README.md",
+    "NOTICE-vela",
+    "LICENSE-vela-apache2",
+    "install.sh"
+  ],
+  "engines": {
+    "node": ">=18.17"
+  }
+}

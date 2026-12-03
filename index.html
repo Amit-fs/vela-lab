@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+    <head>
+        <meta charset="UTF-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>Vela Backtester</title>
+        <link rel="icon" href="/favicon.svg" />
+        <link rel="stylesheet" href="/src/app/style.css" />
+    </head>
+    <body>
+        <div id="app">
+            <header id="topbar">
+                <div class="brand">◆ Vela Backtester</div>
+                <label>Symbol <input id="symbol" list="symbols" value="BTCUSDT" size="10" /></label>
+                <datalist id="symbols"></datalist>
+                <label
+                    >TF
+                    <select id="tf">
+                        <option value="15">15m</option>
+                        <option value="60">1h</option>
+                        <option value="240" selected>4h</option>
+                        <option value="1D">1D</option>
+                        <option value="1W">1W</option>
+                    </select>
+                </label>
+                <label
+                    >Bars
+                    <select id="depth">
+                        <option>1000</option>
+                        <option>3000</option>
+                        <option selected>5000</option>
+                        <option>10000</option>
+                        <option>20000</option>
+                    </select>
+                </label>
+                <label>Strategy <select id="strategy"></select></label>
+                <button id="run" class="primary">▶ Run</button>
+                <label class="file">CSV <input id="csv" type="file" accept=".csv,.txt" /></label>
+                <span id="status" class="muted"></span>
+                <span class="grow"></span>
+                <span id="searchpill" class="pill" hidden></span>
+                <span id="tvpill" class="pill" hidden></span>
+                <button id="theme" title="Toggle theme">◐</button>
+            </header>
+            <main>
+                <section id="chart"></section>
+                <aside id="side">
+                    <h3>Inputs</h3>
+                    <div id="inputs" class="form"></div>
+                    <h3>Properties</h3>
+                    <div id="props" class="form"></div>
+                    <div class="row"><button id="reset">Reset defaults</button></div>
+                </aside>
+            </main>
+            <div id="splitter"></div>
+            <section id="tester">
+                <nav id="tabs"></nav>
+                <div id="tabbody"></div>
+            </section>
+        </div>
+        <script type="module" src="/src/app/main.ts"></script>
+    </body>
+</html>

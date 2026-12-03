@@ -1,0 +1,8 @@
+node_modules/
+.cache/
+dist/
+bin/
+*.tgz
+public/leaderboard.json
+public/magnifier.json
+.DS_Store
