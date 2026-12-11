@@ -2,8 +2,9 @@
 import { createServer } from 'node:http';
 import { createReadStream, existsSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { extname, join, normalize } from 'node:path';
-import { P, UI_DIR, readConfig } from './paths';
-import { status } from './daemon';
+import { P, UI_DIR, readConfig, writeConfig, DEFAULT_LOOP, type LoopConfig } from './paths';
+import { startLoop, status, stop } from './daemon';
+import { velaLaunch } from './vela';
 import { tvShow } from './tv';
 
 const MIME: Record<string, string> = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.mjs': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.json': 'application/json', '.png': 'image/png', '.woff2': 'font/woff2' };
@@ -27,6 +28,37 @@ export function serve(): void {
                 const t = existsSync(P.log) ? readFileSync(P.log, 'utf8').split('\n').slice(-200).join('\n') : '';
                 res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8' });
                 return res.end(t);
+            }
+            if (url.pathname.startsWith('/api/') && req.method === 'POST') {
+                // Only accept same-origin calls (blocks other websites from driving the loop / browser).
+                const origin = req.headers.origin;
+                if (origin && !/^http:\/\/(127\.0\.0\.1|localhost):\d+$/.test(origin)) return json({ ok: false, error: 'forbidden' }, 403);
+            }
+            if (url.pathname === '/api/loop/config' && req.method === 'GET') return json(readConfig().loop);
+            if (url.pathname === '/api/loop/start' && req.method === 'POST') {
+                const body = await new Promise<string>((r) => {
+                    let b = '';
+                    req.on('data', (c) => (b += c));
+                    req.on('end', () => r(b));
+                });
+                const c = readConfig();
+                if (body) {
+                    const over = JSON.parse(body) as Partial<LoopConfig>;
+                    const clean: Partial<LoopConfig> = {};
+                    for (const k of Object.keys(DEFAULT_LOOP) as Array<keyof LoopConfig>) if (over[k] != null && typeof over[k] === typeof DEFAULT_LOOP[k]) (clean as any)[k] = over[k];
+                    c.loop = { ...c.loop, ...clean };
+                    writeConfig(c);
+                }
+                stop('loop');
+                await new Promise((r) => setTimeout(r, 400));
+                return json({ ok: true, pid: startLoop() });
+            }
+            if (url.pathname === '/api/loop/stop' && req.method === 'POST') return json({ ok: true, stopped: stop('loop') });
+            if (url.pathname === '/api/vela/open' && req.method === 'POST') {
+                const c = readConfig();
+                c.vela.enabled = true;
+                writeConfig(c);
+                return json({ ok: await velaLaunch(c.vela.port) });
             }
             if (url.pathname === '/api/tv/show' && req.method === 'POST') {
                 // Only accept same-origin calls (blocks other websites from driving the chart).

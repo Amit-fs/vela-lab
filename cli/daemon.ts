@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { openSync, writeFileSync, rmSync } from 'node:fs';
-import { BIN, HOME, P, SEARCH_BIN, pidAlive, readConfig, readJson } from './paths';
+import { BIN, HOME, LOOP_BIN, P, SEARCH_BIN, pidAlive, readConfig, readJson } from './paths';
+import { velaConnected, velaSignedIn } from './vela';
 import { tvConnected } from './tv';
 
 export function startSearch(): number {
@@ -21,6 +22,18 @@ export function startSearch(): number {
     return child.pid!;
 }
 
+/** Start the Backtest Loop (local idea search → Vela Quant /loop) — stops by itself once a strategy passes. */
+export function startLoop(): number {
+    const running = pidAlive(P.loopPid);
+    if (running) return running;
+    const out = openSync(P.loopLog.replace('.log', '.out'), 'a');
+    const child = spawn(process.execPath, [LOOP_BIN], { detached: true, stdio: ['ignore', out, out], env: { ...process.env, VELA_HOME: HOME }, windowsHide: true });
+    child.unref();
+    writeFileSync(P.loopPid, String(child.pid));
+    if (process.platform === 'darwin') spawn('caffeinate', ['-i', '-w', String(child.pid)], { detached: true, stdio: 'ignore' }).unref();
+    return child.pid!;
+}
+
 export function startServer(): number {
     const running = pidAlive(P.serverPid);
     if (running) return running;
@@ -31,8 +44,8 @@ export function startServer(): number {
     return child.pid!;
 }
 
-export function stop(which: 'search' | 'server'): boolean {
-    const file = which === 'search' ? P.searchPid : P.serverPid;
+export function stop(which: 'search' | 'server' | 'loop'): boolean {
+    const file = which === 'search' ? P.searchPid : which === 'loop' ? P.loopPid : P.serverPid;
     const pid = pidAlive(file);
     rmSync(file, { force: true });
     if (!pid) return false;
@@ -49,6 +62,9 @@ export interface Status {
     progress: Record<string, unknown> | null;
     leaderboard: { updatedAt: string; evaluations: number; verifiedCount: number; entries: number } | null;
     tradingview: { enabled: boolean; connected: boolean; port: number };
+    vela: { enabled: boolean; connected: boolean; signedIn: boolean; port: number };
+    loopRunning: boolean;
+    loop: Record<string, unknown> | null;
     home: string;
 }
 export async function status(): Promise<Status> {
@@ -61,7 +77,15 @@ export async function status(): Promise<Status> {
         progress: readJson(P.progress),
         leaderboard: lb ? { updatedAt: lb.updatedAt, evaluations: lb.evaluations, verifiedCount: lb.verifiedCount, entries: lb.entries.length } : null,
         tradingview: { enabled: cfg.tradingview.enabled, connected: cfg.tradingview.enabled ? await tvConnected(cfg.tradingview.port) : false, port: cfg.tradingview.port },
+        vela: { enabled: cfg.vela.enabled, ...(await velaState(cfg.vela.port)), port: cfg.vela.port },
+        loopRunning: !!pidAlive(P.loopPid),
+        loop: readJson(P.loop),
         home: HOME,
     };
 }
 export const serverPort = (): number => readJson<{ port: number }>(P.serverPid + '.json')?.port ?? readConfig().port;
+
+async function velaState(port: number): Promise<{ connected: boolean; signedIn: boolean }> {
+    const connected = await velaConnected(port);
+    return { connected, signedIn: connected ? await velaSignedIn(port).catch(() => false) : false };
+}

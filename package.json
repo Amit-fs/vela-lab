@@ -1,6 +1,6 @@
 {
   "name": "vela-lab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "type": "module",
   "scripts": {
     "dev": "vite --port 5199 --host 127.0.0.1",
@@ -10,6 +10,7 @@
     "search": "tsx scripts/search.ts",
     "backtest": "tsx scripts/backtest.ts",
     "magnify": "tsx scripts/magnify.ts",
+    "loop": "tsx scripts/loop.ts",
     "prepack": "npm run build"
   },
   "devDependencies": {
@@ -24,7 +25,7 @@
     "vitest": "^2.1.8",
     "ws": "^8.18.0"
   },
-  "description": "Always-on crypto strategy search with a local backtesting UI, Claude MCP and TradingView Desktop link.",
+  "description": "Backtest loop: invents new crypto strategies and has LuxAlgo Vela Quant test them until one meets your goals. Local UI + Claude MCP.",
   "license": "Apache-2.0",
   "bin": {
     "vela-lab": "bin/vela-lab.mjs"

@@ -301,3 +301,10 @@ textarea.code {
 .pill { font-size: 12px; padding: 3px 10px; border-radius: 999px; border: 1px solid var(--border, #444); cursor: pointer; white-space: nowrap; }
 .pill.on { color: #26a69a; border-color: #26a69a; }
 .pill.off { color: #ef5350; border-color: #ef5350; }
+
+/* Backtest Loop */
+.loop .loopgoals { display: grid; grid-template-columns: repeat(4, max-content 90px); gap: 6px 10px; align-items: center; margin-bottom: 10px; }
+.loop .loopstatus { margin: 10px 0; line-height: 1.6; }
+.loop .card.win { border: 1px solid #26a69a; border-radius: 8px; padding: 10px 14px; margin: 10px 0; }
+.loop .card.win h3 { margin: 0 0 6px; color: #26a69a; }
+.loop a { color: #2962ff; margin-right: 10px; }

@@ -5,6 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BIN, HOME, readConfig, writeConfig, type Config } from './paths';
 import { tvAppPath, tvConnected, tvLaunch, tvQuit, tvRunning, waitFor } from './tv';
+import { velaConnected, velaLaunch, velaSignedIn, PROFILE } from './vela';
 
 const c = { b: (s: string) => `\x1b[1m${s}\x1b[0m`, g: (s: string) => `\x1b[32m${s}\x1b[0m`, y: (s: string) => `\x1b[33m${s}\x1b[0m`, d: (s: string) => `\x1b[2m${s}\x1b[0m`, r: (s: string) => `\x1b[31m${s}\x1b[0m` };
 export const color = c;
@@ -81,12 +82,37 @@ export async function connectTradingView(cfg: Config, interactive = true): Promi
     return ok;
 }
 
+/** Open the Vela Lab Chrome window on vela.luxalgo.com and wait for the user to sign in. */
+export async function connectVela(cfg: Config): Promise<boolean> {
+    const port = cfg.vela.port;
+    if (!(await velaLaunch(port))) {
+        console.log(c.y('  Google Chrome not found. Install Chrome, then run ') + c.b('vela-lab vela'));
+        return false;
+    }
+    process.stdout.write(`  Opening vela.luxalgo.com in a separate Chrome window ${c.d('(profile ' + PROFILE + ')')}…`);
+    if (!(await waitFor(() => velaConnected(port), 30000))) {
+        console.log(c.y(' not detected'));
+        return false;
+    }
+    console.log(c.g(' open'));
+    const signed = async () => velaSignedIn(port).catch(() => false);
+    if (!(await signed())) {
+        console.log('  ' + c.b('Sign in to Vela in that window') + c.d(' (only needed once) — waiting up to 5 min…'));
+        if (!(await waitFor(signed, 300000))) {
+            console.log(c.y('  Not signed in yet. Run `vela-lab vela` again after signing in.'));
+            return false;
+        }
+    }
+    console.log(c.g('  ✓ Vela connected (signed in)'));
+    return true;
+}
+
 export async function setup(): Promise<Config> {
     const cfg = readConfig();
     console.log(`\n${c.b('◆ Vela Lab setup')}  ${c.d('data: ' + HOME)}\n`);
 
     // 1. Claude
-    console.log(c.b('1. Connect Claude') + c.d('  (lets Claude read the leaderboard, run backtests, drive TradingView)'));
+    console.log(c.b('1. Connect Claude') + c.d('  (lets Claude start/stop the loop, read results, run backtests)'));
     if (claudeCodeCli()) {
         if (await ask('  Add Vela Lab to Claude Code?')) {
             cfg.claude.code = connectClaudeCode();
@@ -102,16 +128,22 @@ export async function setup(): Promise<Config> {
         }
     } else console.log(c.d('  Claude Desktop not found — skip'));
 
-    // 2. TradingView
-    console.log('\n' + c.b('2. Connect TradingView Desktop') + c.d('  (one-click "TV" button on leaderboard rows)'));
-    if (await ask('  Connect TradingView Desktop?', !!tvAppPath())) {
-        cfg.tradingview.enabled = true;
-        await connectTradingView(cfg);
+    // 2. LuxAlgo Vela (backtests run in Vela's Quant /loop, in your browser)
+    console.log('\n' + c.b('2. Connect LuxAlgo Vela') + c.d('  (strategies are backtested by Vela Quant\'s Backtest loop in Chrome)'));
+    if (await ask('  Connect vela.luxalgo.com?')) {
+        cfg.vela.enabled = await connectVela(cfg);
     }
 
-    // 3. Search options
-    console.log('\n' + c.b('3. Search'));
-    cfg.symbols = (await askText('  Binance symbols to search', cfg.symbols ?? 'BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT,XRPUSDT,DOGEUSDT,ADAUSDT,AVAXUSDT,LINKUSDT,LTCUSDT')).toUpperCase().replace(/\s/g, '');
+    // 3. Loop goals
+    console.log('\n' + c.b('3. Backtest loop') + c.d('  (runs until a strategy meets every goal, then stops)'));
+    const L = cfg.loop;
+    L.symbol = (await askText('  Market (Vela symbol)', L.symbol)).toUpperCase().trim();
+    L.timeframe = (await askText('  Timeframe (15, 60, 240, 1D)', L.timeframe)).trim();
+    L.minNetPct = Number(await askText('  Min net profit %', String(L.minNetPct))) || L.minNetPct;
+    L.minPf = Number(await askText('  Min profit factor', String(L.minPf))) || L.minPf;
+    L.maxDdPct = Number(await askText('  Max drawdown %', String(L.maxDdPct))) || L.maxDdPct;
+    L.minTrades = Number(await askText('  Min closed trades', String(L.minTrades))) || L.minTrades;
+    L.maxRounds = Number(await askText('  Max Vela rounds (each ≤30 min of Quant usage)', String(L.maxRounds))) || L.maxRounds;
     cfg.port = Number(await askText('  Local UI port', String(cfg.port))) || 5199;
     cfg.setupAt = new Date().toISOString();
     writeConfig(cfg);

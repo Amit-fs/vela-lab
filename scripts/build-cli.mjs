@@ -7,5 +7,6 @@ const common = {
 };
 await build({ ...common, entryPoints: ['cli/main.ts'], outfile: 'bin/vela-lab.mjs' });
 await build({ ...common, entryPoints: ['scripts/search.ts'], outfile: 'bin/search.mjs' });
+await build({ ...common, entryPoints: ['scripts/velaloop.ts'], outfile: 'bin/loop.mjs' });
 for (const f of ['leaderboard.json', 'magnifier.json']) rmSync('dist/' + f, { force: true });
-console.log('built bin/vela-lab.mjs, bin/search.mjs');
+console.log('built bin/vela-lab.mjs, bin/search.mjs, bin/loop.mjs');

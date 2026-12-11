@@ -25,7 +25,7 @@ interface AppState {
     theme: 'dark' | 'light';
 }
 const load = (): AppState => {
-    const base: AppState = { symbol: 'BTCUSDT', tf: '240', depth: 5000, source: 'builtin:ma-cross', code: USER_TEMPLATE, params: {}, settings: DEFAULT_SETTINGS, tab: 'overview', theme: 'dark' };
+    const base: AppState = { symbol: 'BTCUSDT', tf: '240', depth: 5000, source: 'builtin:ma-cross', code: USER_TEMPLATE, params: {}, settings: DEFAULT_SETTINGS, tab: 'loop', theme: 'dark' };
     try {
         const s = JSON.parse(localStorage.getItem(LS) ?? 'null');
         return s ? { ...base, ...s, settings: mergeSettings(DEFAULT_SETTINGS, s.settings) } : base;
@@ -250,6 +250,7 @@ $('reset').addEventListener('click', () => {
 
 // ── tester tabs ──────────────────────────────────────────────────────────────
 const TABS: Array<[string, string]> = [
+    ['loop', '⟳ Backtest Loop'],
     ['overview', 'Overview'],
     ['performance', 'Performance Summary'],
     ['trades', 'List of Trades'],
@@ -257,7 +258,7 @@ const TABS: Array<[string, string]> = [
     ['walkforward', 'Walk-Forward'],
     ['montecarlo', 'Monte Carlo'],
     ['code', 'Code'],
-    ['leaderboard', 'Auto-Search Leaderboard'],
+    ['leaderboard', 'Legacy Leaderboard'],
 ];
 const tabsEl = $('tabs');
 const body = $('tabbody');
@@ -274,10 +275,10 @@ function renderTab(): void {
     renderTabs();
     const t = state.tab;
     // Tabs with long-running jobs keep their DOM between switches.
-    if (['optimizer', 'walkforward', 'montecarlo', 'code', 'leaderboard'].includes(t)) {
+    if (['optimizer', 'walkforward', 'montecarlo', 'code', 'leaderboard', 'loop'].includes(t)) {
         let el = persistentTabs.get(t);
-        if (!el || el.dataset.key !== state.source) {
-            el = ({ optimizer: buildOptimizer, walkforward: buildWalkForward, montecarlo: buildMonteCarlo, code: buildCode, leaderboard: buildLeaderboard } as Record<string, () => HTMLElement>)[t]();
+        if (!el || (el.dataset.key !== state.source && t !== 'loop')) {
+            el = ({ optimizer: buildOptimizer, walkforward: buildWalkForward, montecarlo: buildMonteCarlo, code: buildCode, leaderboard: buildLeaderboard, loop: buildLoop } as Record<string, () => HTMLElement>)[t]();
             el.dataset.key = state.source;
             persistentTabs.set(t, el);
         }
@@ -866,6 +867,195 @@ function buildLeaderboard(): HTMLElement {
     return root;
 }
 
+
+// ── Backtest Loop (local idea search → LuxAlgo Vela Quant /loop) ─────────────
+interface LoopView {
+    status: string;
+    running: boolean;
+    attempts: number;
+    found: number;
+    wanted: number;
+    best: string | null;
+    meets: [number, number] | null;
+    description: string | null;
+    criteria: Array<{ name: string; op: string; target: string; is: string; isMet: boolean; oos: string; oosMet: boolean }>;
+    usage: string | null;
+    timeLeft: string | null;
+    url: string;
+}
+interface LoopRoundUI {
+    n: number;
+    seed: { name: string; symbol: string; timeframe: string; oosNetPct: number; oosPf: number; oosDDPct: number; source: string } | null;
+    startedAt: string;
+    endedAt?: string;
+    vela: LoopView | null;
+    passed: boolean;
+}
+interface LoopStateUI {
+    status: string;
+    message: string;
+    round: number;
+    config: Record<string, number | string | boolean>;
+    local: { tested: number; isPass: number; oosPass: number; audited: number; found: number; elapsedSec: number } | null;
+    rounds: LoopRoundUI[];
+    winner: (LoopRoundUI & { chatUrl: string }) | null;
+    updatedAt: string;
+}
+const GOALS: Array<[string, string, 'text' | 'number' | 'bool']> = [
+    ['symbol', 'Market (Vela)', 'text'],
+    ['timeframe', 'Timeframe', 'text'],
+    ['minNetPct', 'Net profit ≥ % (IS)', 'number'],
+    ['minNetOosPct', 'Net profit ≥ % (OOS)', 'number'],
+    ['minPf', 'Profit factor ≥ (IS)', 'number'],
+    ['minPfOos', 'Profit factor ≥ (OOS)', 'number'],
+    ['maxDdPct', 'Max drawdown ≤ % (IS)', 'number'],
+    ['maxDdOosPct', 'Max drawdown ≤ % (OOS)', 'number'],
+    ['minTrades', 'Closed trades ≥ (IS)', 'number'],
+    ['minTradesOos', 'Closed trades ≥ (OOS)', 'number'],
+    ['maxPbo', 'Overfitting PBO ≤ %', 'number'],
+    ['commissionPct', 'Commission % / side', 'number'],
+    ['slippageTicks', 'Slippage ticks', 'number'],
+    ['maxRounds', 'Max Vela rounds', 'number'],
+    ['localMinutes', 'Local search min / round', 'number'],
+    ['purgedCv', 'Purged cross-validation', 'bool'],
+];
+function loadLoopSeed(source: string): void {
+    state.code = source;
+    state.source = 'custom';
+    stratSel.value = 'custom';
+    delete state.params.custom;
+    persistentTabs.delete('code');
+    persistentTabs.delete('optimizer');
+    persistentTabs.delete('walkforward');
+    state.tab = 'overview';
+    save();
+    runStrategy();
+}
+function buildLoop(): HTMLElement {
+    const root = h('div', { class: 'loop' });
+    const conn = h('div', { class: 'row' });
+    const form = h('div', { class: 'form loopgoals' });
+    const inputs = new Map<string, HTMLInputElement>();
+    const ctl = h('div', { class: 'row' });
+    const statusEl = h('div', { class: 'loopstatus' });
+    const winnerEl = h('div');
+    const roundsEl = h('div');
+    let cfgLoaded = false;
+    const post = (path: string, body?: unknown) =>
+        fetch(path, { method: 'POST', headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined }).then((r) => r.json()).catch((e) => ({ ok: false, error: String(e) }));
+    const startBtn = h('button', {
+        class: 'primary',
+        onclick: async () => {
+            const body: Record<string, unknown> = {};
+            for (const [k, , t] of GOALS) {
+                const el = inputs.get(k)!;
+                body[k] = t === 'bool' ? el.checked : t === 'number' ? Number(el.value) : el.value.trim().toUpperCase();
+            }
+            const r = await post('/api/loop/start', body);
+            statusEl.textContent = r.ok ? 'Starting…' : 'Could not start: ' + (r.error ?? 'error');
+            refresh();
+        },
+    }, '▶ Start loop');
+    const stopBtn = h('button', { onclick: async () => (await post('/api/loop/stop'), refresh()) }, '■ Stop');
+    ctl.append(startBtn, stopBtn, h('span', { class: 'muted' }, 'Invents new strategies locally, then LuxAlgo Vela Quant /loop backtests and iterates on each one in your browser. Stops by itself when one meets every goal.'));
+    for (const [k, label, t] of GOALS) {
+        const el = h('input', { type: t === 'bool' ? 'checkbox' : t, step: 'any', size: 10 }) as HTMLInputElement;
+        inputs.set(k, el);
+        form.append(h('label', {}, label), el);
+    }
+    const crit = (v: LoopView) =>
+        h(
+            'table',
+            {},
+            h('thead', {}, h('tr', {}, ...['Criterion', 'Goal', 'In sample', '', 'Out of sample', ''].map((x) => h('th', {}, x)))),
+            h('tbody', {}, ...v.criteria.map((c) => h('tr', {}, h('td', {}, c.name), h('td', {}, `${c.op} ${c.target}`), h('td', {}, c.is), h('td', { class: c.isMet ? 'pos' : 'neg' }, c.isMet ? '✓' : '✗'), h('td', {}, c.oos), h('td', { class: c.oosMet ? 'pos' : 'neg' }, c.oosMet ? '✓' : '✗')))),
+        );
+    const refresh = async () => {
+        let s: any;
+        try {
+            s = await fetch('/api/status?t=' + Date.now()).then((r) => (r.ok ? r.json() : Promise.reject()));
+        } catch {
+            conn.replaceChildren(h('span', { class: 'muted' }, 'The Backtest Loop needs the vela-lab app: run `vela-lab start` (or `npm run build && node bin/vela-lab.mjs start`).'));
+            return;
+        }
+        const v = s.vela ?? {};
+        conn.replaceChildren(
+            h('span', { class: 'pill ' + (v.connected && v.signedIn ? 'on' : 'off') }, !v.enabled ? '○ Vela not set up' : !v.connected ? '○ Vela window closed' : v.signedIn ? '● LuxAlgo Vela connected' : '◌ Vela open — sign in'),
+            v.connected && v.signedIn ? '' : h('button', { onclick: async () => (await post('/api/vela/open'), setTimeout(refresh, 2500)) }, 'Open Vela in Chrome'),
+            h('span', { class: 'muted' }, v.enabled ? 'Separate Chrome profile; sign in to vela.luxalgo.com once.' : 'Without Vela the loop stops at the first locally verified strategy.'),
+        );
+        if (!cfgLoaded) {
+            const c = await fetch('/api/loop/config').then((r) => r.json()).catch(() => ({}));
+            for (const [k, , t] of GOALS) {
+                const el = inputs.get(k)!;
+                if (t === 'bool') el.checked = !!c[k];
+                else el.value = String(c[k] ?? '');
+            }
+            cfgLoaded = true;
+        }
+        const l: LoopStateUI | null = s.loop;
+        startBtn.disabled = !!s.loopRunning;
+        stopBtn.disabled = !s.loopRunning;
+        if (!l) {
+            statusEl.textContent = 'Not started yet. Set your goals and press Start.';
+            return;
+        }
+        const tag = s.loopRunning ? '● Running' : l.status === 'found' ? '✓ Found' : l.status === 'error' ? '✗ Error' : '■ ' + l.status;
+        statusEl.replaceChildren(
+            h('b', { class: l.status === 'found' ? 'pos' : l.status === 'error' ? 'neg' : '' }, tag),
+            ` · round ${l.round || 0} · ${l.message}`,
+            l.local ? h('div', { class: 'muted' }, `Local idea search: ${l.local.tested.toLocaleString()} new strategies tested · ${l.local.oosPass} passed out-of-sample · ${l.local.audited} audited`) : '',
+        );
+        const w = l.winner;
+        winnerEl.replaceChildren(
+            w
+                ? h(
+                      'div',
+                      { class: 'card win' },
+                      h('h3', {}, '✓ ', w.vela?.best ?? w.seed?.name ?? 'Strategy found'),
+                      w.vela?.description ? h('p', {}, w.vela.description) : '',
+                      w.vela ? crit(w.vela) : '',
+                      h('div', { class: 'row' }, w.chatUrl ? h('a', { href: w.chatUrl, target: '_blank', rel: 'noopener' }, 'Open in Vela ↗') : '', w.seed ? h('button', { onclick: () => loadLoopSeed(w.seed!.source) }, 'Load local seed on chart') : ''),
+                  )
+                : '',
+        );
+        roundsEl.replaceChildren(
+            h(
+                'table',
+                {},
+                h('thead', {}, h('tr', {}, ...['#', 'Local idea (new strategy)', 'Local OOS', 'Vela loop', 'Vela best', 'Criteria', 'Attempts', 'Result', ''].map((x) => h('th', {}, x)))),
+                h(
+                    'tbody',
+                    {},
+                    ...[...l.rounds].reverse().map((r) =>
+                        h(
+                            'tr',
+                            {},
+                            h('td', {}, String(r.n)),
+                            h('td', { style: 'text-align:left;max-width:360px', title: r.seed?.name ?? '' }, r.seed?.name ?? h('span', { class: 'muted' }, 'none — Vela from scratch')),
+                            h('td', {}, r.seed ? `${pct(r.seed.oosNetPct)} · PF ${fmtNum(r.seed.oosPf, 2)} · DD ${pct(r.seed.oosDDPct)}` : '—'),
+                            h('td', {}, r.vela ? `${r.vela.status}${r.vela.timeLeft ? ' · ' + r.vela.timeLeft + ' left' : ''}` : r.endedAt ? '—' : 'starting…'),
+                            h('td', { style: 'text-align:left' }, r.vela?.best ?? '—'),
+                            h('td', {}, r.vela?.meets ? `${r.vela.meets[0]}/${r.vela.meets[1]}` : '—'),
+                            h('td', {}, r.vela ? String(r.vela.attempts) : '—'),
+                            h('td', { class: r.passed ? 'pos' : r.endedAt ? 'neg' : '' }, r.passed ? '✓ passed' : r.endedAt ? '✗' : '…'),
+                            h('td', {}, r.vela?.url ? h('a', { href: r.vela.url, target: '_blank', rel: 'noopener' }, 'Vela ↗') : '', r.seed ? h('button', { onclick: () => loadLoopSeed(r.seed!.source) }, 'Chart') : ''),
+                        ),
+                    ),
+                ),
+            ),
+        );
+    };
+    let timer = 0;
+    root.addEventListener('shown', () => {
+        refresh();
+        clearInterval(timer);
+        timer = window.setInterval(() => (state.tab === 'loop' ? refresh() : clearInterval(timer)), 3000);
+    });
+    root.append(conn, h('h3', {}, 'Goals'), form, ctl, statusEl, winnerEl, h('h3', {}, 'Rounds'), roundsEl);
+    return root;
+}
+
 function loadEntry(e: LbEntry): void {
     state.source = 'builtin:' + e.strategyId;
     state.params[state.source] = { ...e.params };
@@ -904,20 +1094,17 @@ async function pollCli(): Promise<void> {
     try {
         const s = await fetch('/api/status?t=' + Date.now()).then((r) => (r.ok ? r.json() : Promise.reject()));
         pill.hidden = false;
-        const p = s.progress ?? {};
-        let txt: string;
-        if (!s.searchRunning) txt = '● Search stopped';
-        else if (p.phase === 'data') txt = `◌ ${p.detail} (${p.done}/${p.total})`;
-        else if (p.phase === 'search') txt = `● Searching · batch ${p.batch} · ${Number(p.evals).toLocaleString()} evals · ${p.verified} verified · +${p.found} last batch`;
-        else txt = '◌ Starting search…';
-        pill.textContent = txt;
-        pill.className = 'pill ' + (s.searchRunning ? 'on' : 'off');
-        pill.title = p.best ? `Best: ${p.best.name} ${p.best.symbol} ${p.best.tf} · score ${p.best.score} · OOS ${p.best.oos}%` : '';
-        pill.onclick = () => switchTab('leaderboard');
+        const l = s.loop ?? {};
+        pill.textContent = s.loopRunning ? `⟳ Loop · ${l.message ?? 'running'}`.slice(0, 110) : l.status === 'found' ? '✓ Loop found a strategy' : '■ Loop idle';
+        pill.className = 'pill ' + (s.loopRunning || l.status === 'found' ? 'on' : 'off');
+        pill.title = l.message ?? '';
+        pill.onclick = () => switchTab('loop');
         cli.tv = !!s.tradingview?.connected;
-        tv.hidden = !s.tradingview?.enabled;
-        tv.textContent = cli.tv ? '● TradingView' : '○ TradingView offline';
-        tv.className = 'pill ' + (cli.tv ? 'on' : 'off');
+        const v = s.vela ?? {};
+        tv.hidden = false;
+        tv.textContent = v.connected && v.signedIn ? '● Vela' : v.connected ? '◌ Vela: sign in' : '○ Vela offline';
+        tv.className = 'pill ' + (v.connected && v.signedIn ? 'on' : 'off');
+        tv.onclick = () => switchTab('loop');
     } catch {
         pill.hidden = true; // plain `npm run dev` — no CLI server
     }
