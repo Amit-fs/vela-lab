@@ -234,12 +234,12 @@ export function parseVelaLoop(text: string, url: string, running: boolean): Vela
     const t = text.slice(card.index);
     const status = card[1].trim();
     const af = t.match(/(\d+)\s*\n\s*attempts? · (\d+)\/(\d+) found/);
-    const best = t.match(/(?:Best so far|Found|Winner|Best) · ([^\n]+)/);
+    const best = t.match(/(?:Best so far|Found|Winner|Best) · ([^\n]+)/) || t.match(/Score by attempt\n+([^\n]+)\n/);
     const meets = t.match(/Meets (\d+) of (\d+) criteria/);
     const criteria: VelaCriterion[] = [];
     const re = /^(.+?)([≥≤]) ?([\d.,-]+%?)\t([^\n]*)\n(Met|Not met)\n\t([^\n]*)\n(Met|Not met)/gm;
     for (const m of t.matchAll(re)) criteria.push({ name: m[1].trim(), op: m[2], target: m[3], is: m[4].trim(), isMet: m[5] === 'Met', oos: m[6].trim(), oosMet: m[7] === 'Met' });
-    const desc = t.match(/criteria\n\n([^\n]{40,})/);
+    const desc = t.match(/criteria\n\n([^\n]{40,})/) || t.match(/out of sample\n\n([^\n]{40,})/i);
     return {
         status,
         running,

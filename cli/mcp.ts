@@ -9,7 +9,7 @@ import { fetchBinanceBars } from '../src/bt/data';
 import { runBacktest } from '../src/bt/backtest';
 import type { Params } from '../src/bt/types';
 
-const VERSION = '0.2.0';
+const VERSION = '0.2.1';
 type Args = Record<string, unknown>;
 const tools: Array<{ name: string; description: string; inputSchema: object; run: (a: Args) => Promise<unknown> }> = [
     {
