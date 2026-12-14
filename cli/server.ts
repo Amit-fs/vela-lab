@@ -58,7 +58,7 @@ export function serve(): void {
                 const c = readConfig();
                 c.vela.enabled = true;
                 writeConfig(c);
-                return json({ ok: await velaLaunch(c.vela.port) });
+                return json({ ok: await velaLaunch(c.vela.port, c.vela.browser) });
             }
             if (url.pathname === '/api/tv/show' && req.method === 'POST') {
                 // Only accept same-origin calls (blocks other websites from driving the chart).

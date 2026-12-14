@@ -2,8 +2,9 @@
 // Vela Lab opens a SEPARATE Chrome profile (~/.vela-lab/chrome-profile) with a debugging port —
 // Chrome 136+ refuses remote debugging on the default profile. The user signs in to Vela there once.
 // Drives Quant's `/loop` ("Backtest strategies until one meets your goals") and reads the result.
-import { spawn } from 'node:child_process';
-import { existsSync, mkdirSync } from 'node:fs';
+import { spawn, spawnSync } from 'node:child_process';
+import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync } from 'node:fs';
+import { homedir } from 'node:os';
 import { basename, join } from 'node:path';
 import WebSocket from 'ws';
 import { HOME } from './paths';
@@ -30,48 +31,123 @@ export async function velaConnected(port: number): Promise<boolean> {
     }
 }
 
-const MAC_APPS = ['Google Chrome', 'Dia', 'Brave Browser', 'Microsoft Edge', 'Arc', 'Chromium', 'Vivaldi', 'Opera'];
+interface Browser {
+    name: string;
+    exe: string[];
+    /** Chromium user-data dir (holds "Local State" and profile folders). */
+    data: string;
+}
 
-/** Path of a Chromium-based browser: $VELA_BROWSER first, then Chrome, Dia, Brave, Edge, Arc, Chromium… */
-export function browserPath(): string | null {
+const HOME_DIR = homedir();
+const LAD = process.env.LOCALAPPDATA ?? '';
+const PF = [process.env.PROGRAMFILES ?? 'C:\\Program Files', process.env['PROGRAMFILES(X86)'] ?? '', LAD].filter(Boolean);
+const mac = (app: string, data: string): Browser => ({
+    name: app,
+    exe: [`/Applications/${app}.app/Contents/MacOS/${app}`, join(HOME_DIR, `Applications/${app}.app/Contents/MacOS/${app}`)],
+    data: join(HOME_DIR, 'Library/Application Support', data),
+});
+const win = (name: string, rel: string, exe: string): Browser => ({ name, exe: PF.map((d) => join(d, rel, 'Application', exe)), data: join(LAD, rel, 'User Data') });
+const lin = (name: string, exe: string[], data: string): Browser => ({ name, exe, data: join(HOME_DIR, '.config', data) });
+
+export const BROWSERS: Browser[] =
+    process.platform === 'darwin'
+        ? [
+              mac('Google Chrome', 'Google/Chrome'),
+              mac('Dia', 'Dia/User Data'),
+              mac('Brave Browser', 'BraveSoftware/Brave-Browser'),
+              mac('Microsoft Edge', 'Microsoft Edge'),
+              mac('Arc', 'Arc/User Data'),
+              mac('Chromium', 'Chromium'),
+              mac('Vivaldi', 'Vivaldi'),
+          ]
+        : process.platform === 'win32'
+          ? [win('Google Chrome', 'Google\\Chrome', 'chrome.exe'), win('Brave', 'BraveSoftware\\Brave-Browser', 'brave.exe'), win('Microsoft Edge', 'Microsoft\\Edge', 'msedge.exe'), win('Chromium', 'Chromium', 'chrome.exe')]
+          : [
+                lin('Google Chrome', ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable'], 'google-chrome'),
+                lin('Chromium', ['/usr/bin/chromium', '/usr/bin/chromium-browser'], 'chromium'),
+                lin('Brave', ['/usr/bin/brave-browser'], 'BraveSoftware/Brave-Browser'),
+                lin('Microsoft Edge', ['/usr/bin/microsoft-edge'], 'microsoft-edge'),
+            ];
+
+const exeOf = (b: Browser) => b.exe.find((p) => existsSync(p)) ?? null;
+
+function envBrowser(): string | null {
     const env = process.env.VELA_BROWSER;
-    if (env) {
-        if (existsSync(env) && !env.endsWith('.app')) return env;
-        const app = env.endsWith('.app') ? env : `/Applications/${env}.app`;
-        const name = basename(app, '.app');
-        const exe = join(app, 'Contents/MacOS', name);
-        if (existsSync(exe)) return exe;
-    }
-    const H = process.env.HOME ?? '';
-    const c =
-        process.platform === 'darwin'
-            ? MAC_APPS.flatMap((a) => [`/Applications/${a}.app/Contents/MacOS/${a}`, join(H, `Applications/${a}.app/Contents/MacOS/${a}`)])
-            : process.platform === 'win32'
-              ? [process.env.PROGRAMFILES ?? 'C:\\Program Files', process.env['PROGRAMFILES(X86)'] ?? '', process.env.LOCALAPPDATA ?? ''].filter(Boolean).flatMap((d) => [
-                    join(d, 'Google\\Chrome\\Application\\chrome.exe'),
-                    join(d, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
-                    join(d, 'Microsoft\\Edge\\Application\\msedge.exe'),
-                    join(d, 'Chromium\\Application\\chrome.exe'),
-                ])
-              : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/brave-browser', '/usr/bin/microsoft-edge'];
-    return c.find((p) => existsSync(p)) ?? null;
+    if (!env) return null;
+    if (existsSync(env) && !env.endsWith('.app')) return env;
+    const app = env.endsWith('.app') ? env : `/Applications/${env}.app`;
+    const exe = join(app, 'Contents/MacOS', basename(app, '.app'));
+    return existsSync(exe) ? exe : null;
+}
+
+/** Browser to launch: $VELA_BROWSER, then the one saved by `vela --import`, then Chrome, Dia, Brave, Edge, Arc… */
+export function browserPath(saved?: string): string | null {
+    return envBrowser() ?? (saved && existsSync(saved) ? saved : null) ?? BROWSERS.map(exeOf).find(Boolean) ?? null;
 }
 
 /** Open (or reuse) the Vela Lab browser window on vela.luxalgo.com. */
-export async function velaLaunch(port: number): Promise<boolean> {
-    try {
-        const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
-        if (r.ok) {
-            if (!(await velaTarget(port))) await fetch(`http://127.0.0.1:${port}/json/new?${VELA_URL}`, { method: 'PUT' });
-            return true;
-        }
-    } catch {}
-    const exe = browserPath();
+export async function velaLaunch(port: number, saved?: string): Promise<boolean> {
+    if (await debugPortUp(port)) {
+        if (!(await velaTarget(port))) await fetch(`http://127.0.0.1:${port}/json/new?${VELA_URL}`, { method: 'PUT' });
+        return true;
+    }
+    const exe = browserPath(saved);
     if (!exe) return false;
     mkdirSync(PROFILE, { recursive: true });
     const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', VELA_URL];
     spawn(exe, args, { detached: true, stdio: 'ignore' }).unref();
     return true;
+}
+
+async function debugPortUp(port: number): Promise<boolean> {
+    try {
+        return (await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) })).ok;
+    } catch {
+        return false;
+    }
+}
+
+function running(exe: string): boolean {
+    if (process.platform === 'win32') {
+        const r = spawnSync('tasklist', ['/FI', `IMAGENAME eq ${basename(exe)}`], { encoding: 'utf8' });
+        return r.stdout?.toLowerCase().includes(basename(exe).toLowerCase()) ?? false;
+    }
+    // match the browser binary but not our own Vela Lab instance
+    const r = spawnSync('ps', ['-axo', 'command='], { encoding: 'utf8' });
+    return (r.stdout ?? '').split('\n').some((l) => l.startsWith(exe) && !l.includes(PROFILE));
+}
+
+const SKIP = new Set(['Cache', 'Code Cache', 'GPUCache', 'DawnCache', 'DawnGraphiteCache', 'DawnWebGPUCache', 'GrShaderCache', 'ShaderCache', 'CacheStorage', 'ScriptCache', 'Crashpad', 'SingletonLock', 'SingletonSocket', 'SingletonCookie', 'LOCK']);
+
+/**
+ * Copy an existing browser profile (cookies/logins) into the Vela Lab profile, so the Vela window
+ * starts signed in. The same browser must then launch it (cookie keys are per browser), so its path is returned to save.
+ */
+export async function importProfile(port: number, want?: string, profile?: string): Promise<{ browser: string; exe: string; profile: string }> {
+    const found = BROWSERS.filter((b) => exeOf(b) && existsSync(join(b.data, 'Local State')));
+    const b = want ? found.find((x) => x.name.toLowerCase().includes(want.toLowerCase())) : found[0];
+    if (!b) throw new Error(want ? `No "${want}" browser profile found. Installed: ${found.map((x) => x.name).join(', ') || 'none'}` : 'No Chromium browser profile found (Chrome, Dia, Brave, Edge, Arc…)');
+    const exe = exeOf(b)!;
+    if (await debugPortUp(port)) throw new Error('Close the Vela Lab browser window first (Cmd+Q / quit it), then retry.');
+    if (running(exe)) throw new Error(`Quit ${b.name} completely first (Cmd+Q), then retry — its profile can't be copied while open.`);
+    const localState = join(b.data, 'Local State');
+    let prof = profile;
+    if (!prof) {
+        try {
+            prof = JSON.parse(readFileSync(localState, 'utf8'))?.profile?.last_used;
+        } catch {}
+    }
+    prof ||= 'Default';
+    const src = join(b.data, prof);
+    if (!existsSync(src)) throw new Error(`Profile "${prof}" not found in ${b.data}`);
+    if (existsSync(PROFILE)) {
+        rmSync(PROFILE + '.bak', { recursive: true, force: true });
+        renameSync(PROFILE, PROFILE + '.bak');
+    }
+    mkdirSync(PROFILE, { recursive: true });
+    copyFileSync(localState, join(PROFILE, 'Local State'));
+    cpSync(src, join(PROFILE, 'Default'), { recursive: true, filter: (p) => !SKIP.has(basename(p)) });
+    return { browser: b.name, exe, profile: prof };
 }
 
 export async function velaEval<T = unknown>(port: number, expression: string, timeoutMs = 20_000): Promise<T> {

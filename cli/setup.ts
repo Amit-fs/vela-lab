@@ -5,7 +5,7 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BIN, HOME, readConfig, writeConfig, type Config } from './paths';
 import { tvAppPath, tvConnected, tvLaunch, tvQuit, tvRunning, waitFor } from './tv';
-import { browserPath, velaConnected, velaLaunch, velaSignedIn, PROFILE } from './vela';
+import { browserPath, importProfile, velaConnected, velaLaunch, velaSignedIn, PROFILE } from './vela';
 
 const c = { b: (s: string) => `\x1b[1m${s}\x1b[0m`, g: (s: string) => `\x1b[32m${s}\x1b[0m`, y: (s: string) => `\x1b[33m${s}\x1b[0m`, d: (s: string) => `\x1b[2m${s}\x1b[0m`, r: (s: string) => `\x1b[31m${s}\x1b[0m` };
 export const color = c;
@@ -93,14 +93,27 @@ export async function connectTradingView(cfg: Config, interactive = true): Promi
     return ok;
 }
 
+/** `vela-lab vela --import [browser] [--profile name]`: copy an existing browser profile into the Vela Lab profile. */
+export async function importVela(cfg: Config, browser?: string, profile?: string): Promise<boolean> {
+    try {
+        const r = await importProfile(cfg.vela.port, browser, profile);
+        cfg.vela.browser = r.exe;
+        console.log(c.g(`  ✓ Imported ${r.browser} profile "${r.profile}"`) + c.d(` → ${PROFILE} (old one kept as .bak)`));
+        return true;
+    } catch (e) {
+        console.log(c.y('  ' + (e as Error).message));
+        return false;
+    }
+}
+
 /** Open the Vela Lab Chrome window on vela.luxalgo.com and wait for the user to sign in. */
 export async function connectVela(cfg: Config): Promise<boolean> {
     const port = cfg.vela.port;
-    if (!(await velaLaunch(port))) {
+    if (!(await velaLaunch(port, cfg.vela.browser))) {
         console.log(c.y('  No Chromium browser found (Chrome, Dia, Brave, Edge, Arc…). Set ') + c.b('VELA_BROWSER=/path/to/browser') + c.y(' and run ') + c.b('vela-lab vela'));
         return false;
     }
-    process.stdout.write(`  Opening vela.luxalgo.com in a separate window ${c.d('(' + (browserPath() ?? 'browser') + ', profile ' + PROFILE + ')')}…`);
+    process.stdout.write(`  Opening vela.luxalgo.com in a separate window ${c.d('(' + (browserPath(cfg.vela.browser) ?? 'browser') + ', profile ' + PROFILE + ')')}…`);
     if (!(await waitFor(() => velaConnected(port), 30000))) {
         console.log(c.y(' not detected'));
         console.log(c.d(`  Quit the browser fully (Cmd+Q) and run \`vela-lab vela\` again — it must start with --remote-debugging-port=${port}.`));
@@ -143,6 +156,7 @@ export async function setup(): Promise<Config> {
     // 2. LuxAlgo Vela (backtests run in Vela's Quant /loop, in your browser)
     console.log('\n' + c.b('2. Connect LuxAlgo Vela') + c.d('  (strategies are backtested by Vela Quant\'s Backtest loop in Chrome)'));
     if (await ask('  Connect vela.luxalgo.com?')) {
+        if (await ask('  Copy your existing browser profile so Vela opens already signed in? (quit that browser first)', false)) await importVela(cfg);
         cfg.vela.enabled = await connectVela(cfg);
     }
 

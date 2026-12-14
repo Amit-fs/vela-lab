@@ -29,7 +29,7 @@ export interface Config {
     openBrowser: boolean;
     symbols?: string;
     tradingview: { enabled: boolean; port: number };
-    vela: { enabled: boolean; port: number };
+    vela: { enabled: boolean; port: number; /** browser executable saved by `vela-lab vela --import` */ browser?: string };
     loop: LoopConfig;
     claude: { code: boolean; desktop: boolean };
     setupAt?: string;

@@ -4,7 +4,7 @@ import { HOME, P, hasConfig, readConfig, writeConfig } from './paths';
 import { serverPort, startLoop, startSearch, startServer, status, stop } from './daemon';
 import { serve } from './server';
 import { runMcp } from './mcp';
-import { color as c, connectClaudeCode, connectClaudeDesktop, connectTradingView, connectVela, setup } from './setup';
+import { color as c, connectClaudeCode, connectClaudeDesktop, connectTradingView, connectVela, importVela, setup } from './setup';
 import { tvShow } from './tv';
 
 const HELP = `${c.b('vela-lab')} — Backtest loop: invents new strategies and has LuxAlgo Vela test them until one meets your goals
@@ -17,6 +17,8 @@ const HELP = `${c.b('vela-lab')} — Backtest loop: invents new strategies and h
   vela-lab open         open the UI in your browser
   vela-lab logs [-f]    loop log
   vela-lab vela         open / sign in to vela.luxalgo.com (separate browser profile)
+  vela-lab vela --import [dia|chrome|brave…] [--profile "Profile 1"]
+                        copy your existing browser profile so Vela opens signed in
   vela-lab loop ETHUSDT.P 60   start a loop for another market / timeframe
   vela-lab search       legacy: always-on parameter search over the built-in strategies
   vela-lab tv           (re)connect TradingView Desktop (optional)
@@ -80,6 +82,13 @@ switch (cmd) {
         break;
     case 'vela': {
         const cfg = readConfig();
+        const i = rest.indexOf('--import');
+        if (i >= 0) {
+            const p = rest.indexOf('--profile');
+            const name = rest[i + 1] && !rest[i + 1].startsWith('--') ? rest[i + 1] : undefined;
+            if (!(await importVela(cfg, name, p >= 0 ? rest[p + 1] : undefined))) process.exit(1);
+            writeConfig(cfg);
+        }
         cfg.vela.enabled = await connectVela(cfg);
         writeConfig(cfg);
         break;
@@ -152,7 +161,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.2.2');
+        console.log('0.2.3');
         break;
     default:
         console.log(HELP);
