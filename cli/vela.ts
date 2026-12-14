@@ -4,7 +4,7 @@
 // Drives Quant's `/loop` ("Backtest strategies until one meets your goals") and reads the result.
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import WebSocket from 'ws';
 import { HOME } from './paths';
 
@@ -30,17 +30,34 @@ export async function velaConnected(port: number): Promise<boolean> {
     }
 }
 
-function chromePath(): string | null {
+const MAC_APPS = ['Google Chrome', 'Dia', 'Brave Browser', 'Microsoft Edge', 'Arc', 'Chromium', 'Vivaldi', 'Opera'];
+
+/** Path of a Chromium-based browser: $VELA_BROWSER first, then Chrome, Dia, Brave, Edge, Arc, Chromium… */
+export function browserPath(): string | null {
+    const env = process.env.VELA_BROWSER;
+    if (env) {
+        if (existsSync(env) && !env.endsWith('.app')) return env;
+        const app = env.endsWith('.app') ? env : `/Applications/${env}.app`;
+        const name = basename(app, '.app');
+        const exe = join(app, 'Contents/MacOS', name);
+        if (existsSync(exe)) return exe;
+    }
+    const H = process.env.HOME ?? '';
     const c =
         process.platform === 'darwin'
-            ? ['/Applications/Google Chrome.app/Contents/MacOS/Google Chrome', join(process.env.HOME ?? '', 'Applications/Google Chrome.app/Contents/MacOS/Google Chrome')]
+            ? MAC_APPS.flatMap((a) => [`/Applications/${a}.app/Contents/MacOS/${a}`, join(H, `Applications/${a}.app/Contents/MacOS/${a}`)])
             : process.platform === 'win32'
-              ? [join(process.env.PROGRAMFILES ?? 'C:\\Program Files', 'Google\\Chrome\\Application\\chrome.exe'), join(process.env.LOCALAPPDATA ?? '', 'Google\\Chrome\\Application\\chrome.exe')]
-              : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser'];
+              ? [process.env.PROGRAMFILES ?? 'C:\\Program Files', process.env['PROGRAMFILES(X86)'] ?? '', process.env.LOCALAPPDATA ?? ''].filter(Boolean).flatMap((d) => [
+                    join(d, 'Google\\Chrome\\Application\\chrome.exe'),
+                    join(d, 'BraveSoftware\\Brave-Browser\\Application\\brave.exe'),
+                    join(d, 'Microsoft\\Edge\\Application\\msedge.exe'),
+                    join(d, 'Chromium\\Application\\chrome.exe'),
+                ])
+              : ['/usr/bin/google-chrome', '/usr/bin/google-chrome-stable', '/usr/bin/chromium', '/usr/bin/chromium-browser', '/usr/bin/brave-browser', '/usr/bin/microsoft-edge'];
     return c.find((p) => existsSync(p)) ?? null;
 }
 
-/** Open (or reuse) the Vela Lab Chrome window on vela.luxalgo.com. */
+/** Open (or reuse) the Vela Lab browser window on vela.luxalgo.com. */
 export async function velaLaunch(port: number): Promise<boolean> {
     try {
         const r = await fetch(`http://127.0.0.1:${port}/json/version`, { signal: AbortSignal.timeout(1000) });
@@ -49,14 +66,11 @@ export async function velaLaunch(port: number): Promise<boolean> {
             return true;
         }
     } catch {}
+    const exe = browserPath();
+    if (!exe) return false;
     mkdirSync(PROFILE, { recursive: true });
     const args = [`--remote-debugging-port=${port}`, `--user-data-dir=${PROFILE}`, '--no-first-run', '--no-default-browser-check', VELA_URL];
-    if (process.platform === 'darwin') spawn('open', ['-na', 'Google Chrome', '--args', ...args], { detached: true, stdio: 'ignore' }).unref();
-    else {
-        const exe = chromePath();
-        if (!exe) return false;
-        spawn(exe, args, { detached: true, stdio: 'ignore' }).unref();
-    }
+    spawn(exe, args, { detached: true, stdio: 'ignore' }).unref();
     return true;
 }
 

@@ -16,7 +16,7 @@ const HELP = `${c.b('vela-lab')} — Backtest loop: invents new strategies and h
   vela-lab status       loop progress, connections
   vela-lab open         open the UI in your browser
   vela-lab logs [-f]    loop log
-  vela-lab vela         open / sign in to vela.luxalgo.com (separate Chrome profile)
+  vela-lab vela         open / sign in to vela.luxalgo.com (separate browser profile)
   vela-lab loop ETHUSDT.P 60   start a loop for another market / timeframe
   vela-lab search       legacy: always-on parameter search over the built-in strategies
   vela-lab tv           (re)connect TradingView Desktop (optional)
@@ -58,7 +58,7 @@ async function printStatus(): Promise<void> {
     console.log(`${c.b('UI')}       ${s.serverRunning ? c.g(s.url) : c.r('stopped')}`);
     const cfg = readConfig();
     console.log(`${c.b('Claude')}   code ${cfg.claude.code ? c.g('✓') : c.d('–')} · desktop ${cfg.claude.desktop ? c.g('✓') : c.d('–')}`);
-    console.log(`${c.b('Vela')}     ${!s.vela.enabled ? c.d('not set up (run `vela-lab vela`)') : !s.vela.connected ? c.y('Chrome window closed (run `vela-lab vela`)') : s.vela.signedIn ? c.g('connected, signed in') : c.y('open, not signed in')}`);
+    console.log(`${c.b('Vela')}     ${!s.vela.enabled ? c.d('not set up (run `vela-lab vela`)') : !s.vela.connected ? c.y('Vela window closed (run `vela-lab vela`)') : s.vela.signedIn ? c.g('connected, signed in') : c.y('open, not signed in')}`);
     console.log(c.d(`data: ${s.home}`));
 }
 
@@ -152,7 +152,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.2.1');
+        console.log('0.2.2');
         break;
     default:
         console.log(HELP);

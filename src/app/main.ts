@@ -981,8 +981,8 @@ function buildLoop(): HTMLElement {
         const v = s.vela ?? {};
         conn.replaceChildren(
             h('span', { class: 'pill ' + (v.connected && v.signedIn ? 'on' : 'off') }, !v.enabled ? '○ Vela not set up' : !v.connected ? '○ Vela window closed' : v.signedIn ? '● LuxAlgo Vela connected' : '◌ Vela open — sign in'),
-            v.connected && v.signedIn ? '' : h('button', { onclick: async () => (await post('/api/vela/open'), setTimeout(refresh, 2500)) }, 'Open Vela in Chrome'),
-            h('span', { class: 'muted' }, v.enabled ? 'Separate Chrome profile; sign in to vela.luxalgo.com once.' : 'Without Vela the loop stops at the first locally verified strategy.'),
+            v.connected && v.signedIn ? '' : h('button', { onclick: async () => (await post('/api/vela/open'), setTimeout(refresh, 2500)) }, 'Open Vela in browser'),
+            h('span', { class: 'muted' }, v.enabled ? 'Separate browser profile; sign in to vela.luxalgo.com once.' : 'Without Vela the loop stops at the first locally verified strategy.'),
         );
         if (!cfgLoaded) {
             const c = await fetch('/api/loop/config').then((r) => r.json()).catch(() => ({}));

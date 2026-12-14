@@ -5,24 +5,35 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { BIN, HOME, readConfig, writeConfig, type Config } from './paths';
 import { tvAppPath, tvConnected, tvLaunch, tvQuit, tvRunning, waitFor } from './tv';
-import { velaConnected, velaLaunch, velaSignedIn, PROFILE } from './vela';
+import { browserPath, velaConnected, velaLaunch, velaSignedIn, PROFILE } from './vela';
 
 const c = { b: (s: string) => `\x1b[1m${s}\x1b[0m`, g: (s: string) => `\x1b[32m${s}\x1b[0m`, y: (s: string) => `\x1b[33m${s}\x1b[0m`, d: (s: string) => `\x1b[2m${s}\x1b[0m`, r: (s: string) => `\x1b[31m${s}\x1b[0m` };
 export const color = c;
 
 const rl = () => createInterface({ input: process.stdin, output: process.stdout });
+/** Ctrl+C at a prompt: exit quietly instead of dumping an AbortError stack. */
+async function prompt(q: string): Promise<string> {
+    const r = rl();
+    try {
+        return await r.question(q);
+    } catch (e) {
+        if ((e as { code?: string }).code === 'ABORT_ERR') {
+            console.log(c.d('\n  Cancelled.'));
+            process.exit(130);
+        }
+        throw e;
+    } finally {
+        r.close();
+    }
+}
 async function ask(q: string, def = true): Promise<boolean> {
     if (!process.stdin.isTTY) return false; // never change Claude/TradingView without an explicit yes
-    const r = rl();
-    const a = (await r.question(`${q} ${c.d(def ? '[Y/n]' : '[y/N]')} `)).trim().toLowerCase();
-    r.close();
+    const a = (await prompt(`${q} ${c.d(def ? '[Y/n]' : '[y/N]')} `)).trim().toLowerCase();
     return a ? a.startsWith('y') : def;
 }
 async function askText(q: string, def: string): Promise<string> {
     if (!process.stdin.isTTY) return def;
-    const r = rl();
-    const a = (await r.question(`${q} ${c.d(`[${def}]`)} `)).trim();
-    r.close();
+    const a = (await prompt(`${q} ${c.d(`[${def}]`)} `)).trim();
     return a || def;
 }
 
@@ -86,12 +97,13 @@ export async function connectTradingView(cfg: Config, interactive = true): Promi
 export async function connectVela(cfg: Config): Promise<boolean> {
     const port = cfg.vela.port;
     if (!(await velaLaunch(port))) {
-        console.log(c.y('  Google Chrome not found. Install Chrome, then run ') + c.b('vela-lab vela'));
+        console.log(c.y('  No Chromium browser found (Chrome, Dia, Brave, Edge, Arc…). Set ') + c.b('VELA_BROWSER=/path/to/browser') + c.y(' and run ') + c.b('vela-lab vela'));
         return false;
     }
-    process.stdout.write(`  Opening vela.luxalgo.com in a separate Chrome window ${c.d('(profile ' + PROFILE + ')')}…`);
+    process.stdout.write(`  Opening vela.luxalgo.com in a separate window ${c.d('(' + (browserPath() ?? 'browser') + ', profile ' + PROFILE + ')')}…`);
     if (!(await waitFor(() => velaConnected(port), 30000))) {
         console.log(c.y(' not detected'));
+        console.log(c.d(`  Quit the browser fully (Cmd+Q) and run \`vela-lab vela\` again — it must start with --remote-debugging-port=${port}.`));
         return false;
     }
     console.log(c.g(' open'));
