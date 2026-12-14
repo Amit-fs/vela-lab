@@ -1,4 +1,4 @@
-import { readStrategies, type FoundStrategy } from './strategies';
+import { readStrategies, readTries, type BestTry, type FoundStrategy } from './strategies';
 import { spawn } from 'node:child_process';
 import { openSync, writeFileSync, rmSync } from 'node:fs';
 import { BIN, HOME, LOOP_BIN, P, SEARCH_BIN, pidAlive, readConfig, readJson } from './paths';
@@ -67,6 +67,7 @@ export interface Status {
     loopRunning: boolean;
     loop: Record<string, unknown> | null;
     strategies: FoundStrategy[];
+    tries: BestTry[];
     home: string;
 }
 export async function status(): Promise<Status> {
@@ -83,6 +84,7 @@ export async function status(): Promise<Status> {
         loopRunning: !!pidAlive(P.loopPid),
         loop: readJson(P.loop),
         strategies: readStrategies(),
+        tries: readTries(),
         home: HOME,
     };
 }

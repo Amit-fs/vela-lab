@@ -3,11 +3,13 @@ import './style.css';
 
 type Crit = { name: string; op: string; target: string; is: string; isMet: boolean; oos: string; oosMet: boolean };
 type Strategy = { id: string; name: string; description: string | null; symbol: string; timeframe: string; criteria: Crit[]; url: string; foundAt: string };
+type Try = { name: string; description: string | null; symbol: string; timeframe: string; idea: string; attempts: number; meets: [number, number] | null; criteria: Crit[]; url: string; at: string; live?: boolean };
 type Status = {
     loopRunning: boolean;
-    loop: { status: string; message: string; startedAt: string; rounds?: { vela: { url: string } | null }[] } | null;
+    loop: { status: string; message: string; startedAt: string; config: { symbol: string; timeframe: string }; rounds?: { idea: string; endedAt?: string; vela: { url: string; best: string | null; description: string | null; attempts: number; meets: [number, number] | null; criteria: Crit[] } | null }[] } | null;
     vela: { enabled: boolean; connected: boolean; signedIn: boolean };
     strategies: Strategy[];
+    tries: Try[];
 };
 
 const TF: Record<string, string> = { '15': '15m', '60': '1h', '240': '4h', '1D': '1D' };
@@ -53,12 +55,16 @@ const msg = h('span', {}, '');
 const watch = h('a', { target: '_blank', rel: 'noopener' }, 'Watch in Vela ↗');
 const list = h('div', { class: 'list' });
 const count = h('span', {}, '');
+const tries = h('div', { class: 'list' });
+const triesHead = h('h2', {}, 'Best tries ', h('span', { class: 'muted' }, '— closest strategies from rounds that missed a goal'));
 
 app.append(
     h('header', {}, h('h1', {}, '◆ Vela Lab'), pill),
     h('div', { class: 'card' }, form, h('div', { class: 'actions' }, startBtn, stopBtn, velaBtn), h('div', { class: 'status' }, dot, msg, watch)),
     h('h2', {}, 'Strategies found by LuxAlgo Vela ', count),
     list,
+    triesHead,
+    tries,
 );
 
 async function start() {
@@ -87,6 +93,20 @@ function card(s: Strategy, fresh: boolean): HTMLElement {
     );
 }
 
+function tryCard(t: Try): HTMLElement {
+    return h(
+        'div',
+        { class: 'card strat try' },
+        h('h3', {}, t.name, t.live ? h('span', { class: 'live' }, 'TESTING NOW') : null),
+        h('div', { class: 'meta' }, `${t.symbol} · ${TF[t.timeframe] ?? t.timeframe} · ${t.meets ? `${t.meets[0]}/${t.meets[1]} goals met` : 'goals —'} · ${t.attempts} attempts · ${t.idea} · ${ago(t.at)}`),
+        t.description ? h('p', {}, t.description) : null,
+        t.criteria?.length
+            ? h('div', { class: 'crit' }, ...t.criteria.map((c) => h('span', { title: `in-sample ${c.is} · out-of-sample ${c.oos}` }, `${c.name} `, h('b', { class: c.isMet && c.oosMet ? 'y' : 'n' }, c.oos || c.is))))
+            : null,
+        h('a', { href: t.url, target: '_blank', rel: 'noopener' }, 'Open in Vela ↗'),
+    );
+}
+
 let filled = false;
 async function refresh() {
     const s: Status = await fetch('/api/status').then((r) => r.json());
@@ -111,6 +131,11 @@ async function refresh() {
 
     const runStart = l ? Date.parse(l.startedAt) : Infinity;
     count.textContent = s.strategies.length ? `(${s.strategies.length})` : '';
+    const cur = s.loopRunning ? l?.rounds?.at(-1) : undefined;
+    const live: Try[] = cur?.vela?.best && !cur.endedAt ? [{ name: cur.vela.best, description: cur.vela.description, symbol: l!.config.symbol, timeframe: l!.config.timeframe, idea: cur.idea, attempts: cur.vela.attempts, meets: cur.vela.meets, criteria: cur.vela.criteria, url: cur.vela.url, at: new Date().toISOString(), live: true }] : [];
+    const all = [...live, ...(s.tries ?? [])];
+    triesHead.hidden = !all.length;
+    tries.replaceChildren(...all.slice(0, 20).map(tryCard));
     list.replaceChildren(...(s.strategies.length ? s.strategies.map((x) => card(x, Date.parse(x.foundAt) >= runStart)) : [h('div', { class: 'card empty' }, 'No strategies yet. Vela will add them here as soon as one meets every goal.')]));
 }
 

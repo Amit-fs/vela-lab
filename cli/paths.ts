@@ -23,6 +23,7 @@ export const P = {
     loopPid: join(HOME, 'loop.pid'),
     loopLog: join(HOME, 'loop.log'),
     strategies: join(HOME, 'strategies.json'),
+    tries: join(HOME, 'tries.json'),
 };
 
 export interface Config {

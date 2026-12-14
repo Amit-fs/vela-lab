@@ -238,7 +238,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.3.2');
+        console.log('0.3.3');
         break;
     default:
         console.log(HELP);

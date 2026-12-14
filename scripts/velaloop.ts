@@ -4,7 +4,7 @@
 import { appendFileSync, writeFileSync } from 'node:fs';
 import { P, readConfig, writeConfig, type LoopConfig } from '../cli/paths';
 import { velaConnected, velaLaunch, velaReadLoop, velaSignedIn, velaStartLoop, velaTick, velaAddToChart, velaStop, type VelaLoopView } from '../cli/vela';
-import { readStrategies, type FoundStrategy } from '../cli/strategies';
+import { readStrategies, readTries, type FoundStrategy } from '../cli/strategies';
 
 export interface LoopRound {
     n: number;
@@ -200,6 +200,11 @@ async function main() {
                 return;
             }
             continue;
+        }
+        if (round.vela?.best) {
+            const v = round.vela;
+            const t = { name: v.best!, description: v.description, symbol: L.symbol, timeframe: L.timeframe, idea: round.idea, attempts: v.attempts, meets: v.meets, criteria: v.criteria, url: v.url, at: new Date().toISOString() };
+            writeFileSync(P.tries, JSON.stringify([t, ...readTries()].slice(0, 50), null, 1));
         }
         log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
     }

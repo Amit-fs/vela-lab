@@ -45,3 +45,5 @@ a { color: var(--accent); text-decoration: none; }
 .crit .y { color: var(--good); }
 .crit .n { color: var(--bad); }
 .empty { text-align: center; padding: 30px; color: var(--muted); }
+.live { background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; border-radius: 4px; padding: 1px 6px; margin-left: 8px; vertical-align: middle; }
+.try { opacity: 0.92; }

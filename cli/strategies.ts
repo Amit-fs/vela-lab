@@ -21,3 +21,25 @@ export function readStrategies(): FoundStrategy[] {
         return [];
     }
 }
+
+/** Best strategy of a Vela round that did not meet every goal (near-miss), newest first. */
+export interface BestTry {
+    name: string;
+    description: string | null;
+    symbol: string;
+    timeframe: string;
+    idea: string;
+    attempts: number;
+    meets: [number, number] | null;
+    criteria: VelaCriterion[];
+    url: string;
+    at: string;
+}
+
+export function readTries(): BestTry[] {
+    try {
+        return existsSync(P.tries) ? JSON.parse(readFileSync(P.tries, 'utf8')) : [];
+    } catch {
+        return [];
+    }
+}
