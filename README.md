@@ -17,7 +17,8 @@ Setup connects **Claude Code / Claude Desktop** (MCP server `vela-lab`) and **Lu
 | CLI | |
 |---|---|
 | `vela-lab` | first run = setup, then start |
-| `vela-lab start / stop / restart / status / open` | control loop + UI |
+| `vela-lab start / stop / restart / status / open` | control loop + UI (`stop` also stops the Vela run and prints stats) |
+| `vela-lab stats [-w]` | rounds, attempts, best so far, strategies found (`-w` = live) |
 | `vela-lab vela` | open / sign in to vela.luxalgo.com |
 | `vela-lab loop SOLUSDT.P 240` | run the loop on another market |
 | `vela-lab logs -f` | live loop log |

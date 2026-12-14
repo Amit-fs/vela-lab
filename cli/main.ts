@@ -12,7 +12,8 @@ const HELP = `${c.b('vela-lab')} — Backtest loop: invents new strategies and h
   vela-lab              first run: setup wizard, then start
   vela-lab setup        connect Claude + Vela, set market and goals
   vela-lab start        start the Backtest loop + local UI (stops itself when a strategy passes)
-  vela-lab stop         stop everything
+  vela-lab stop         stop the loop (and the Vela run), then show stats  · --all also stops the UI
+  vela-lab stats [-w]   rounds, attempts, best so far, strategies found  · -w live
   vela-lab status       loop progress, connections
   vela-lab open         open the UI in your browser
   vela-lab logs [-f]    loop log
@@ -47,7 +48,7 @@ async function start(noOpen = false): Promise<void> {
     const cfg = readConfig();
     console.log(`\n${c.g('●')} Backtest loop running in the background on ${c.b(cfg.loop.symbol + ' ' + cfg.loop.timeframe)} ${c.d('(LuxAlgo Vela Quant /loop finds the strategies)')}`);
     console.log(`${c.g('●')} Local UI: ${c.b(url)}\n`);
-    console.log(c.d('  It stops by itself once a strategy meets every goal.  vela-lab status · vela-lab logs -f · vela-lab stop'));
+    console.log(c.d('  It stops by itself once a strategy meets every goal.  vela-lab stats -w · vela-lab stop'));
     if (!noOpen && readConfig().openBrowser) openUrl(url);
 }
 
@@ -64,6 +65,70 @@ async function printStatus(): Promise<void> {
     console.log(c.d(`data: ${s.home}`));
 }
 
+const TFL: Record<string, string> = { '15': '15m', '60': '1h', '240': '4h', '1D': '1D' };
+const dur = (ms: number) => {
+    const m = Math.round(ms / 60000);
+    return m < 60 ? `${m}m` : `${Math.floor(m / 60)}h ${m % 60}m`;
+};
+
+/** Loop stats: market, goals, every Vela round, totals and the strategies Vela confirmed. */
+async function printStats(): Promise<void> {
+    const s = await status();
+    const lp = (s.loop ?? null) as Record<string, any> | null;
+    const cfg = readConfig();
+    const L = lp?.config ?? cfg.loop;
+    console.log(`\n${c.b('◆ Vela Lab')}  ${c.b(L.symbol + ' ' + (TFL[L.timeframe] ?? L.timeframe))}  ${c.d(`goals: net ≥ ${L.minNetPct}% · PF ≥ ${L.minPf} · DD ≤ ${L.maxDdPct}% · trades ≥ ${L.minTrades}`)}`);
+    if (!lp) console.log(c.d('  Loop not started yet — run `vela-lab start`'));
+    else {
+        const end = s.loopRunning ? Date.now() : Date.parse(lp.updatedAt);
+        const state = s.loopRunning ? c.g('● running') : lp.status === 'found' ? c.g('✓ found') : lp.status === 'error' ? c.r('✗ error') : c.d('■ ' + lp.status);
+        console.log(`  ${state} · ${dur(end - Date.parse(lp.startedAt))} · ${lp.message ?? ''}`);
+        const rounds = (lp.rounds ?? []) as any[];
+        if (rounds.length) {
+            console.log('\n  ' + c.d('#   idea                                   attempts  best so far                        goals   result'));
+            for (const r of rounds) {
+                const v = r.vela;
+                const res = r.passed ? c.g('✓ found') : r.endedAt ? c.d('no') : c.y('running');
+                console.log(`  ${String(r.n).padEnd(3)} ${String(r.idea ?? '').slice(0, 38).padEnd(38)} ${String(v?.attempts ?? 0).padStart(8)}  ${String(v?.best ?? '—').slice(0, 33).padEnd(33)} ${(v?.meets ? v.meets.join('/') : '—').padEnd(7)} ${res}`);
+            }
+            const attempts = rounds.reduce((a, r) => a + (r.vela?.attempts ?? 0), 0);
+            console.log(c.d(`\n  ${rounds.length} rounds · ${attempts} strategies tested by Vela`));
+        }
+    }
+    const found = s.strategies;
+    console.log(`\n${c.b('Strategies found')} ${c.d(`(${found.length})`)}`);
+    if (!found.length) console.log(c.d('  none yet'));
+    for (const f of found.slice(0, 10)) {
+        console.log(`  ${c.g('●')} ${c.b(f.name)}  ${c.d(`${f.symbol} ${TFL[f.timeframe] ?? f.timeframe} · ${new Date(f.foundAt).toLocaleString()}`)}`);
+        if (f.description) console.log(c.d('    ' + f.description));
+        if (f.criteria?.length) console.log('    ' + f.criteria.map((k) => `${k.name} ${k.isMet && k.oosMet ? c.g(k.oos || k.is) : c.r(k.oos || k.is)}`).join(' · '));
+        console.log(c.d('    ' + f.url));
+    }
+    console.log('');
+}
+
+/** Stop the loop (it also stops the Vela run in the browser), wait for it to exit, then show stats. */
+async function stopAll(all: boolean): Promise<void> {
+    const pid = Number(existsSync(P.loopPid) ? readFileSync(P.loopPid, 'utf8') : 0);
+    const was = stop('loop');
+    if (was && pid) {
+        process.stdout.write(c.d('Stopping the loop and the Vela run…'));
+        for (let k = 0; k < 40; k++) {
+            try {
+                process.kill(pid, 0);
+            } catch {
+                break;
+            }
+            await new Promise((r) => setTimeout(r, 500));
+        }
+        console.log('');
+    }
+    const srch = stop('search');
+    const ui = all && stop('server');
+    console.log(`loop ${was ? c.g('stopped') : c.d('not running')}${srch ? ' · search stopped' : ''}${all ? ` · UI ${ui ? 'stopped' : 'not running'}` : ''}`);
+    await printStats();
+}
+
 const [cmd, ...rest] = process.argv.slice(2);
 switch (cmd) {
     case undefined:
@@ -78,7 +143,19 @@ switch (cmd) {
         await start(rest.includes('--no-open'));
         break;
     case 'stop':
-        console.log(`loop ${stop('loop') ? 'stopped' : 'not running'} · search ${stop('search') ? 'stopped' : 'not running'} · UI ${stop('server') ? 'stopped' : 'not running'}`);
+        await stopAll(rest.includes('--all'));
+        break;
+    case 'stats':
+        if (rest.includes('-w') || rest.includes('--watch')) {
+            process.on('SIGINT', () => process.exit(0));
+            for (;;) {
+                process.stdout.write('\x1b[2J\x1b[H');
+                await printStats();
+                console.log(c.d('  refreshing every 5s · Ctrl+C to exit · `vela-lab stop` to stop the loop'));
+                await new Promise((r) => setTimeout(r, 5000));
+            }
+        }
+        await printStats();
         break;
     case 'vela': {
         const cfg = readConfig();
@@ -161,7 +238,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.3.1');
+        console.log('0.3.2');
         break;
     default:
         console.log(HELP);
