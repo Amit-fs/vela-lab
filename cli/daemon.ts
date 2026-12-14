@@ -1,3 +1,4 @@
+import { readStrategies, type FoundStrategy } from './strategies';
 import { spawn } from 'node:child_process';
 import { openSync, writeFileSync, rmSync } from 'node:fs';
 import { BIN, HOME, LOOP_BIN, P, SEARCH_BIN, pidAlive, readConfig, readJson } from './paths';
@@ -65,6 +66,7 @@ export interface Status {
     vela: { enabled: boolean; connected: boolean; signedIn: boolean; port: number };
     loopRunning: boolean;
     loop: Record<string, unknown> | null;
+    strategies: FoundStrategy[];
     home: string;
 }
 export async function status(): Promise<Status> {
@@ -80,6 +82,7 @@ export async function status(): Promise<Status> {
         vela: { enabled: cfg.vela.enabled, ...(await velaState(cfg.vela.port)), port: cfg.vela.port },
         loopRunning: !!pidAlive(P.loopPid),
         loop: readJson(P.loop),
+        strategies: readStrategies(),
         home: HOME,
     };
 }

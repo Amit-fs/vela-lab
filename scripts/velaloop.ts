@@ -1,18 +1,14 @@
-// Vela Lab loop daemon: invents NEW strategies locally, then has LuxAlgo Vela's Quant `/loop`
-// backtest and iterate on each idea in the user's signed-in Chrome — until Vela confirms one that
-// meets every goal. Then it stops. State → <VELA_HOME>/loop.json (read by the UI, CLI and MCP).
-import { appendFileSync, existsSync, readFileSync, statSync, writeFileSync, mkdirSync } from 'node:fs';
-import { join } from 'node:path';
-import { P, readConfig, HOME, type LoopConfig } from '../cli/paths';
-import { velaConnected, velaReadLoop, velaSignedIn, velaStartLoop, velaTick, velaAddToChart, velaStop, type VelaLoopView } from '../cli/vela';
-import { fetchBinanceBars } from '../src/bt/data';
-import { toColumns } from '../src/bt/backtest';
-import { BacktestLoop, DEFAULT_CRITERIA, makeDataset, type Discovery, type LoopStats } from '../src/bt/loop';
-import type { Bar } from '../src/bt/types';
+// Vela Lab loop daemon: LuxAlgo Vela Quant's `/loop` invents, backtests and iterates on strategies in the
+// user's signed-in Vela window until one meets every goal. Each confirmed strategy is saved to
+// <VELA_HOME>/strategies.json; live state → loop.json (read by the UI, CLI and MCP).
+import { appendFileSync, writeFileSync } from 'node:fs';
+import { P, readConfig, writeConfig, type LoopConfig } from '../cli/paths';
+import { velaConnected, velaLaunch, velaReadLoop, velaSignedIn, velaStartLoop, velaTick, velaAddToChart, velaStop, type VelaLoopView } from '../cli/vela';
+import { readStrategies, type FoundStrategy } from '../cli/strategies';
 
 export interface LoopRound {
     n: number;
-    seed: { name: string; symbol: string; timeframe: string; oosNetPct: number; oosPf: number; oosDDPct: number; source: string } | null;
+    idea: string;
     startedAt: string;
     endedAt?: string;
     vela: VelaLoopView | null;
@@ -20,25 +16,32 @@ export interface LoopRound {
 }
 export interface LoopState {
     pid: number;
-    status: 'starting' | 'local' | 'vela' | 'found' | 'exhausted' | 'stopped' | 'error';
+    status: 'starting' | 'waiting' | 'vela' | 'found' | 'exhausted' | 'stopped' | 'error';
     message: string;
     config: LoopConfig;
     startedAt: string;
     updatedAt: string;
     round: number;
-    local: LoopStats | null;
     rounds: LoopRound[];
     winner: (LoopRound & { chatUrl: string }) | null;
-    localDiscoveries: Array<Pick<Discovery, 'id' | 'name' | 'symbol' | 'timeframe' | 'oos' | 'is' | 'audit' | 'source' | 'foundAt'>>;
 }
 
 const cfg = readConfig();
 const L = cfg.loop;
 const port = cfg.vela.port;
-const DATA = join(HOME, 'data');
-mkdirSync(DATA, { recursive: true });
 const TFLABEL: Record<string, string> = { '15': '15m', '60': '1h', '240': '4h', '1D': '1D' };
-const BARS: Record<string, number> = { '15': 20000, '60': 15000, '240': 6000, '1D': 2500 };
+
+/** A different strategy family each round, so Vela explores instead of repeating itself. */
+const IDEAS = [
+    'trend-following (moving averages, breakouts, ADX filter)',
+    'mean reversion (RSI / Bollinger / VWAP deviation)',
+    'volatility breakout (ATR / range expansion / squeeze)',
+    'momentum with a higher-timeframe trend filter',
+    'market structure (swing highs/lows, break of structure, pullback entries)',
+    'volume-based (OBV, volume spikes, VWAP)',
+    'session / time-of-day behaviour',
+    'any original idea of your own',
+];
 
 const state: LoopState = {
     pid: process.pid,
@@ -48,10 +51,8 @@ const state: LoopState = {
     startedAt: new Date().toISOString(),
     updatedAt: new Date().toISOString(),
     round: 0,
-    local: null,
     rounds: [],
     winner: null,
-    localDiscoveries: [],
 };
 const save = () => {
     state.updatedAt = new Date().toISOString();
@@ -67,67 +68,48 @@ let stopping = false;
 process.on('SIGTERM', () => (stopping = true));
 process.on('SIGINT', () => (stopping = true));
 
-async function bars(symbol: string, tf: string): Promise<Bar[]> {
-    const file = join(DATA, `${symbol}_${tf}.json`);
-    if (existsSync(file) && Date.now() - statSync(file).mtimeMs < 6 * 3600e3) return JSON.parse(readFileSync(file, 'utf8'));
-    const b = (await fetchBinanceBars(symbol, tf, BARS[tf] ?? 5000)).slice(0, -1);
-    writeFileSync(file, JSON.stringify(b));
-    return b;
-}
-
-/** Local phase: evolve brand-new strategy genomes until one passes OOS + robustness gates. */
-async function localIdea(): Promise<Discovery | null> {
-    const spot = L.symbol.replace(/\.P$/i, '').replace(/^.*:/, '');
-    const ds = makeDataset(spot, L.timeframe, toColumns(await bars(spot, L.timeframe)));
-    const seen = new Set(state.localDiscoveries.map((d) => d.name));
-    const loop = new BacktestLoop(
-        [ds],
-        {
-            ...DEFAULT_CRITERIA,
-            minOosNetPct: L.minNetOosPct,
-            minOosPf: L.minPfOos,
-            maxOosDDPct: L.maxDdOosPct,
-            minOosTrades: L.minTradesOos,
-            minIsTrades: L.minTrades,
-            commissionPct: L.commissionPct,
-            slippageTicks: Math.max(1, L.slippageTicks),
-            target: 1,
-            maxMinutes: L.localMinutes,
-        },
-        (e) => {
-            if (e.type === 'log') log('local ' + e.msg.trim());
-        },
-    );
-    let last = 0;
-    while (!loop.done && !stopping) {
-        loop.step(30);
-        if (loop.found.length && seen.has(loop.found[0].name)) loop.found.length = 0;
-        if (Date.now() - last > 2000) {
-            last = Date.now();
-            state.local = { ...loop.stats };
-            state.message = `Inventing strategies locally · ${loop.stats.tested} tested · ${loop.stats.oosPass} passed out-of-sample`;
-            save();
-        }
-        await sleep(0);
+async function waitUntil(fn: () => Promise<boolean>, ms: number): Promise<boolean> {
+    const t0 = Date.now();
+    while (Date.now() - t0 < ms && !stopping) {
+        if (await fn().catch(() => false)) return true;
+        await sleep(3000);
     }
-    state.local = { ...loop.stats };
-    const d = loop.found[0] ?? null;
-    if (d) state.localDiscoveries.push({ id: d.id, name: d.name, symbol: d.symbol, timeframe: d.timeframe, oos: d.oos, is: d.is, audit: d.audit, source: d.source, foundAt: d.foundAt });
-    save();
-    return d;
+    return false;
 }
 
-function prompt(seed: Discovery | null): string {
+/** Make sure the Vela window is open and signed in — opens it if needed and waits for sign-in. */
+async function ensureVela(): Promise<void> {
+    if (!(await velaConnected(port))) {
+        state.status = 'waiting';
+        state.message = 'Opening LuxAlgo Vela…';
+        save();
+        if (!(await velaLaunch(port, cfg.vela.browser))) throw new Error('No Chromium browser found — install Chrome/Dia/Brave or run `vela-lab vela`');
+        if (!(await waitUntil(() => velaConnected(port), 60_000))) throw new Error('Vela window did not open — quit your browser fully (Cmd+Q) and press Find strategies again');
+    }
+    if (!(await velaSignedIn(port).catch(() => false))) {
+        state.status = 'waiting';
+        state.message = 'Sign in to vela.luxalgo.com in the Vela window — waiting…';
+        save();
+        if (!(await waitUntil(() => velaSignedIn(port), 15 * 60_000))) throw new Error('Not signed in to vela.luxalgo.com');
+    }
+    if (!cfg.vela.enabled) {
+        const c = readConfig();
+        c.vela.enabled = true;
+        writeConfig(c);
+    }
+}
+
+function prompt(n: number): string {
     const tf = TFLABEL[L.timeframe] ?? L.timeframe;
+    const idea = IDEAS[(n - 1) % IDEAS.length];
+    const avoid = [...readStrategies().filter((s) => s.symbol === L.symbol).map((s) => s.name), ...state.rounds.map((r) => r.vela?.best).filter(Boolean)];
     const goals = `Goals: net profit ≥ ${L.minNetPct}%, profit factor ≥ ${L.minPf}, max drawdown ≤ ${L.maxDdPct}%, at least ${L.minTrades} closed trades, commission ${L.commissionPct}% per side, ${L.slippageTicks} tick slippage. Keep iterating until every goal is met in sample and out of sample.`;
-    if (!seed) return `Find a new, original strategy for ${L.symbol} ${tf} (long and/or short). ${goals}`;
-    const rules = seed.source.split('\n')[1]?.replace(/^\/\/\s*/, '') ?? seed.name;
-    return `Find a new, original strategy for ${L.symbol} ${tf}. Start from this idea my own search found (it passed my local out-of-sample and walk-forward checks): ${rules}. Exits use ATR(14) multiples where stated. Build it, then vary and improve it. ${goals}`;
+    return `Find a new, original strategy for ${L.symbol} ${tf} (long and/or short). Explore: ${idea}.${avoid.length ? ` Make it different from these, already tried: ${[...new Set(avoid)].slice(-12).join('; ')}.` : ''} ${goals}`;
 }
 
-async function velaRound(seed: Discovery | null, round: LoopRound): Promise<boolean> {
-    const url = await velaStartLoop(port, prompt(seed));
-    log(`vela round ${round.n}: started ${url}`);
+async function velaRound(round: LoopRound): Promise<boolean> {
+    const url = await velaStartLoop(port, prompt(round.n));
+    log(`round ${round.n}: Vela loop started (${round.idea}) ${url}`);
     const crit = {
         commissionPct: L.commissionPct,
         slippageTicks: L.slippageTicks,
@@ -154,12 +136,18 @@ async function velaRound(seed: Discovery | null, round: LoopRound): Promise<bool
         if (view) round.vela = view;
         if (tick.phase === 'running' || view?.running) sawRunning = true;
         state.message =
-            tick.phase === 'questions' ? 'Vela Quant: answering setup questions' : tick.phase === 'plan' ? 'Vela Quant: setting goals and executing the plan' : view ? `Vela loop ${view.status} · ${view.attempts} attempts · ${view.found}/${view.wanted} found${view.best ? ` · best ${view.best}${view.meets ? ` (${view.meets[0]}/${view.meets[1]} criteria)` : ''}` : ''}${view.timeLeft ? ` · ${view.timeLeft} left` : ''}` : `Vela: ${tick.phase}`;
+            tick.phase === 'questions'
+                ? 'Vela Quant: answering setup questions'
+                : tick.phase === 'plan'
+                  ? 'Vela Quant: setting goals and starting the loop'
+                  : view
+                    ? `Vela is testing strategies · ${view.attempts} attempts${view.best ? ` · best so far: ${view.best}${view.meets ? ` (${view.meets[0]}/${view.meets[1]} goals)` : ''}` : ''}${view.timeLeft ? ` · ${view.timeLeft} left` : ''}`
+                    : `Vela: ${tick.phase}`;
         save();
         if (view && view.found >= 1) return true;
-        if (sawRunning && view && !view.running) return view.found >= 1 || (!!view.meets && view.meets[0] === view.meets[1]);
+        if (sawRunning && view && !view.running) return !!view.meets && view.meets[0] === view.meets[1];
         if (Date.now() - t0 > 40 * 60e3) {
-            log('vela round timed out');
+            log('round timed out');
             await velaStop(port).catch(() => {});
             return false;
         }
@@ -167,58 +155,55 @@ async function velaRound(seed: Discovery | null, round: LoopRound): Promise<bool
     }
 }
 
+function record(round: LoopRound): FoundStrategy {
+    const v = round.vela!;
+    const s: FoundStrategy = {
+        id: `${Date.now().toString(36)}`,
+        name: v.best ?? `Strategy ${round.n}`,
+        description: v.description,
+        symbol: L.symbol,
+        timeframe: L.timeframe,
+        criteria: v.criteria,
+        url: v.url,
+        foundAt: new Date().toISOString(),
+    };
+    writeFileSync(P.strategies, JSON.stringify([s, ...readStrategies()], null, 1));
+    return s;
+}
+
 async function main() {
-    log(`loop start · ${L.symbol} ${L.timeframe} · Vela ${cfg.vela.enabled ? 'on' : 'off'}`);
-    if (cfg.vela.enabled) {
-        if (!(await velaConnected(port))) throw new Error('Vela is not open — run `vela-lab vela` and sign in to vela.luxalgo.com');
-        if (!(await velaSignedIn(port))) throw new Error('Not signed in to vela.luxalgo.com in the Vela Lab Chrome window');
-    }
+    const target = Math.max(1, L.target ?? 1);
+    log(`loop start · ${L.symbol} ${L.timeframe} · find ${target} · LuxAlgo Vela Quant`);
+    await ensureVela();
+    let found = 0;
     for (let n = 1; n <= Math.max(1, L.maxRounds) && !stopping; n++) {
+        await ensureVela();
         state.round = n;
-        state.status = 'local';
-        save();
-        const seed = await localIdea();
-        if (stopping) break;
-        log(seed ? `round ${n}: local idea ${seed.name} · OOS ${seed.oos.netPct}% PF ${seed.oos.pf}` : `round ${n}: no local idea in ${L.localMinutes} min — asking Vela from scratch`);
-        const round: LoopRound = {
-            n,
-            seed: seed ? { name: seed.name, symbol: seed.symbol, timeframe: seed.timeframe, oosNetPct: seed.oos.netPct, oosPf: seed.oos.pf, oosDDPct: seed.oos.maxDDPct, source: seed.source } : null,
-            startedAt: new Date().toISOString(),
-            vela: null,
-            passed: false,
-        };
+        state.status = 'vela';
+        const round: LoopRound = { n, idea: IDEAS[(n - 1) % IDEAS.length], startedAt: new Date().toISOString(), vela: null, passed: false };
         state.rounds.push(round);
-        if (!cfg.vela.enabled) {
-            // Local-only mode: a locally verified discovery ends the loop.
-            if (seed) {
-                round.passed = true;
-                round.endedAt = new Date().toISOString();
-                state.winner = { ...round, chatUrl: '' };
+        save();
+        round.passed = await velaRound(round);
+        round.endedAt = new Date().toISOString();
+        save();
+        if (round.passed && round.vela) {
+            await velaAddToChart(port).catch(() => false);
+            const s = record(round);
+            found++;
+            state.winner = { ...round, chatUrl: round.vela.url };
+            log(`FOUND ${s.name}`);
+            if (found >= target) {
                 state.status = 'found';
-                state.message = `Found (local only): ${seed.name}`;
+                state.message = `New strategy: ${s.name}`;
                 save();
                 return;
             }
             continue;
         }
-        state.status = 'vela';
-        save();
-        round.passed = await velaRound(seed, round);
-        round.endedAt = new Date().toISOString();
-        save();
-        if (round.passed) {
-            await velaAddToChart(port).catch(() => false);
-            state.winner = { ...round, chatUrl: round.vela?.url ?? '' };
-            state.status = 'found';
-            state.message = `Vela confirmed: ${round.vela?.best ?? seed?.name ?? 'strategy'} — added to your Vela chart`;
-            log('FOUND ' + state.message);
-            save();
-            return;
-        }
-        log(`round ${n}: Vela did not confirm (${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
+        log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
     }
-    state.status = stopping ? 'stopped' : 'exhausted';
-    state.message = stopping ? 'Stopped' : `No strategy met every goal after ${L.maxRounds} rounds — loosen a goal or raise max rounds`;
+    state.status = stopping ? 'stopped' : found ? 'found' : 'exhausted';
+    state.message = stopping ? 'Stopped' : found ? `Found ${found} strategies` : `No strategy met every goal after ${L.maxRounds} rounds — loosen a goal or raise max rounds`;
     save();
 }
 

@@ -55,7 +55,7 @@ async function printStatus(): Promise<void> {
     const s = await status();
     const lp = (s.loop ?? {}) as Record<string, any>;
     console.log(`${c.b('Loop')}     ${s.loopRunning ? c.g('running') : c.d(lp.status ?? 'not started')}${lp.round ? ` · round ${lp.round}` : ''}${lp.message ? ' · ' + lp.message : ''}`);
-    if (lp.winner) console.log(`${c.b('Found')}    ${lp.winner.vela?.best ?? lp.winner.seed?.name}${lp.winner.chatUrl ? ' · ' + lp.winner.chatUrl : ''}`);
+    if (lp.winner) console.log(`${c.b('Found')}    ${lp.winner.vela?.best}${lp.winner.chatUrl ? ' · ' + lp.winner.chatUrl : ''}`);
     if (s.searchRunning) console.log(`${c.b('Search')}   ${c.g('running')} (legacy)`);
     console.log(`${c.b('UI')}       ${s.serverRunning ? c.g(s.url) : c.r('stopped')}`);
     const cfg = readConfig();
@@ -161,7 +161,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.2.3');
+        console.log('0.3.0');
         break;
     default:
         console.log(HELP);

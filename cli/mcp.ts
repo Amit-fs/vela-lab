@@ -9,12 +9,12 @@ import { fetchBinanceBars } from '../src/bt/data';
 import { runBacktest } from '../src/bt/backtest';
 import type { Params } from '../src/bt/types';
 
-const VERSION = '0.2.3';
+const VERSION = '0.3.0';
 type Args = Record<string, unknown>;
 const tools: Array<{ name: string; description: string; inputSchema: object; run: (a: Args) => Promise<unknown> }> = [
     {
         name: 'vela_loop',
-        description: 'Backtest loop: invent new strategies locally and have LuxAlgo Vela Quant /loop backtest them in the user\'s browser until one meets every goal, then stop. action=start (optionally with symbol e.g. ETHUSDT.P, timeframe 15/60/240/1D and goals), status, or stop.',
+        description: 'Backtest loop: LuxAlgo Vela Quant /loop invents and backtests new strategies in the user\'s browser until one meets every goal, then stop. action=start (optionally with symbol e.g. ETHUSDT.P, timeframe 15/60/240/1D and goals), status, or stop.',
         inputSchema: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['start', 'status', 'stop'] }, symbol: { type: 'string' }, timeframe: { type: 'string' }, minNetPct: { type: 'number' }, minPf: { type: 'number' }, maxDdPct: { type: 'number' }, minTrades: { type: 'number' }, maxRounds: { type: 'number' } } },
         run: async (a) => {
             if (a.action === 'stop') return { stopped: stop('loop') };
@@ -29,7 +29,7 @@ const tools: Array<{ name: string; description: string; inputSchema: object; run
             }
             const s = await status();
             const l = (s.loop ?? {}) as Record<string, any>;
-            return { running: s.loopRunning, status: l.status, message: l.message, round: l.round, winner: l.winner ? { strategy: l.winner.vela?.best ?? l.winner.seed?.name, criteria: l.winner.vela?.criteria, description: l.winner.vela?.description, velaChat: l.winner.chatUrl } : null, rounds: (l.rounds ?? []).map((r: any) => ({ n: r.n, seed: r.seed?.name, velaBest: r.vela?.best, meets: r.vela?.meets, passed: r.passed })), vela: s.vela, ui: s.url };
+            return { running: s.loopRunning, status: l.status, message: l.message, round: l.round, found: s.strategies.slice(0, 10), winner: l.winner ? { strategy: l.winner.vela?.best, criteria: l.winner.vela?.criteria, description: l.winner.vela?.description, velaChat: l.winner.chatUrl } : null, rounds: (l.rounds ?? []).map((r: any) => ({ n: r.n, idea: r.idea, velaBest: r.vela?.best, meets: r.vela?.meets, passed: r.passed })), vela: s.vela, ui: s.url };
         },
     },
     { name: 'vela_status', description: 'Status of the strategy search (running?, progress, verified count) and the local UI URL.', inputSchema: { type: 'object', properties: {} }, run: async () => status() },

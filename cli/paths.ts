@@ -22,6 +22,7 @@ export const P = {
     loop: join(HOME, 'loop.json'),
     loopPid: join(HOME, 'loop.pid'),
     loopLog: join(HOME, 'loop.log'),
+    strategies: join(HOME, 'strategies.json'),
 };
 
 export interface Config {
@@ -52,8 +53,8 @@ export interface LoopConfig {
     purgedCv: boolean;
     /** Vela loop rounds before giving up (each round = one Quant /loop, ≤30 min). */
     maxRounds: number;
-    /** Minutes of local idea search per round. */
-    localMinutes: number;
+    /** Strategies to find before the loop stops. */
+    target: number;
 }
 export const DEFAULT_LOOP: LoopConfig = {
     symbol: 'ETHUSDT.P',
@@ -71,7 +72,7 @@ export const DEFAULT_LOOP: LoopConfig = {
     slippageTicks: 1,
     purgedCv: false,
     maxRounds: 6,
-    localMinutes: 5,
+    target: 1,
 };
 export const DEFAULT_CONFIG: Config = { port: 5199, openBrowser: true, tradingview: { enabled: false, port: 9222 }, vela: { enabled: false, port: 9333 }, loop: DEFAULT_LOOP, claude: { code: false, desktop: false } };
 export const hasConfig = () => existsSync(P.config);

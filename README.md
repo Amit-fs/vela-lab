@@ -10,9 +10,9 @@ npm install -g https://github.com/Amit-fs/vela-lab/releases/latest/download/vela
 Setup connects **Claude Code / Claude Desktop** (MCP server `vela-lab`) and **LuxAlgo Vela** (vela.luxalgo.com, opened in a separate Chrome profile with a local debugging port; sign in once). Then you set a market and goals, and the **Backtest loop** starts in the background. The local UI is at http://127.0.0.1:5199. To skip signing in, quit your browser and run `vela-lab vela --import dia` (or `chrome`, `brave`…; add `--profile "Profile 1"` for another profile): it copies that profile into the Vela Lab one. Needs Node 18+, a Chromium browser (Chrome, Dia, Brave, Edge, Arc; or set `VELA_BROWSER=/path/to/browser`) and the Binance public API.
 
 ### Backtest loop
-1. **Invent:** a local genetic search composes brand-new strategies from more than 40 indicator conditions: entry AND-rules, exit OR-rules, and ATR stop/target/time exits. Evolution only sees the in-sample 70%. The out-of-sample 30%, walk-forward, Monte Carlo and parameter stability are pass/fail gates.
-2. **Test in Vela:** the best new idea is sent to **Vela Quant's `/loop`** in your browser, with your goals written into Vela's plan (in-sample/out-of-sample net profit, PF, drawdown, trades and PBO). Vela backtests and iterates on it.
-3. **Stop:** when Vela reports a strategy that meets every goal, the loop adds it to your Vela chart and stops. Otherwise the next round starts with a new idea, up to *max rounds*. Each round uses Quant usage (one 30-minute loop).
+1. **Vela finds:** each round sends **Vela Quant's `/loop`** in your browser a request for a new, original strategy (a different family each round: trend, mean reversion, breakout, momentum, structure, volume…), with your goals written into Vela's plan (in-sample/out-of-sample net profit, PF, drawdown, trades and PBO). Vela builds, backtests and iterates.
+2. **Saved:** every strategy Vela confirms is added to your Vela chart and listed in the UI (`~/.vela-lab/strategies.json`).
+3. **Stop:** after *strategies to find* are confirmed, or *max rounds*. Each round uses Quant usage (one 30-minute loop). If the Vela window is closed, the loop opens it and waits for sign-in.
 
 | CLI | |
 |---|---|
