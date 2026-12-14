@@ -45,7 +45,7 @@ async function start(noOpen = false): Promise<void> {
     startServer();
     const url = await waitServer();
     const cfg = readConfig();
-    console.log(`\n${c.g('●')} Backtest loop running in the background on ${c.b(cfg.loop.symbol + ' ' + cfg.loop.timeframe)} ${c.d(cfg.vela.enabled ? '(tested in Vela Quant /loop)' : '(local only — run `vela-lab vela` to test in Vela)')}`);
+    console.log(`\n${c.g('●')} Backtest loop running in the background on ${c.b(cfg.loop.symbol + ' ' + cfg.loop.timeframe)} ${c.d('(LuxAlgo Vela Quant /loop finds the strategies)')}`);
     console.log(`${c.g('●')} Local UI: ${c.b(url)}\n`);
     console.log(c.d('  It stops by itself once a strategy meets every goal.  vela-lab status · vela-lab logs -f · vela-lab stop'));
     if (!noOpen && readConfig().openBrowser) openUrl(url);
@@ -161,7 +161,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.3.0');
+        console.log('0.3.1');
         break;
     default:
         console.log(HELP);

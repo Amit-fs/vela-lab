@@ -132,6 +132,7 @@ async function velaRound(round: LoopRound): Promise<boolean> {
             return false;
         }
         const tick = await velaTick(port, crit).catch((e) => ({ phase: 'error' as const, text: String(e), url }));
+        if (tick.phase === 'error') log('vela tick error: ' + tick.text.slice(0, 300));
         const view = await velaReadLoop(port).catch(() => null);
         if (view) round.vela = view;
         if (tick.phase === 'running' || view?.running) sawRunning = true;
@@ -142,11 +143,11 @@ async function velaRound(round: LoopRound): Promise<boolean> {
                   ? 'Vela Quant: setting goals and starting the loop'
                   : view
                     ? `Vela is testing strategies · ${view.attempts} attempts${view.best ? ` · best so far: ${view.best}${view.meets ? ` (${view.meets[0]}/${view.meets[1]} goals)` : ''}` : ''}${view.timeLeft ? ` · ${view.timeLeft} left` : ''}`
-                    : `Vela: ${tick.phase}`;
+                    : "Vela Quant is preparing the plan…";
         save();
         if (view && view.found >= 1) return true;
         if (sawRunning && view && !view.running) return !!view.meets && view.meets[0] === view.meets[1];
-        if (Date.now() - t0 > 40 * 60e3) {
+        if (Date.now() - t0 > (view?.running ? 90 : 40) * 60e3) {
             log('round timed out');
             await velaStop(port).catch(() => {});
             return false;

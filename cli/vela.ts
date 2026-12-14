@@ -254,14 +254,10 @@ export async function velaTick(port: number, crit: VelaCriteria): Promise<{ phas
         port,
         `(async () => {${HELPERS}
         const root = chat();
-        // 1) clarifying questions → pick "Recommended" (else the first option) and continue
-        for (let q = 0; q < 6; q++) {
-          const next = btn(/^(Continue|Send answers)$/);
-          if (!next) break;
-          const opts = [...root.querySelectorAll('button,[role=radio]')].filter((e) => /^[A-D]\\n/.test(e.innerText));
-          const pick = opts.filter((e) => /Recommended/.test(e.innerText)).pop() || opts[0];
-          pick?.click(); await sleep(400); next.click(); await sleep(1200);
-        }
+        // 1) clarifying questions → "Skip all": Quant proceeds with what it already knows (its recommended defaults)
+        const anyBtn = (re) => [...root.querySelectorAll('button')].filter((b) => re.test(b.innerText.trim())).pop();
+        const skip = btn(/^Skip all$/);
+        if (skip && anyBtn(/^(Continue|Send answers|Submit)$/)) { skip.click(); await sleep(2000); }
         // 2) plan form → write our gates, then Execute
         const exec = btn(/^Execute$/);
         if (exec) {
@@ -278,10 +274,10 @@ export async function velaTick(port: number, crit: VelaCriteria): Promise<{ phas
         const busy = !!document.querySelector('button[aria-label="Stop and keep results"]');
         const tail = text.slice(-6000);
         let phase = 'idle';
-        if (btn(/^(Continue|Send answers)$/)) phase = 'questions';
+        if (anyBtn(/^(Continue|Send answers|Submit)$/)) phase = 'questions';
         else if (btn(/^Execute$/)) phase = 'plan';
         else if (busy) phase = 'running';
-        else if (/Backtest loop\n/.test(text)) phase = 'done';
+        else if (/Backtest loop\\n/.test(text)) phase = 'done';
         return { phase, text: tail, url: location.href };
       })()`,
         60_000,
