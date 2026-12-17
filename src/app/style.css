@@ -48,3 +48,13 @@ a { color: var(--accent); text-decoration: none; }
 .empty { text-align: center; padding: 30px; color: var(--muted); }
 .live { background: var(--accent); color: #fff; font-size: 11px; font-weight: 700; border-radius: 4px; padding: 1px 6px; margin-left: 8px; vertical-align: middle; }
 .try { opacity: 0.92; }
+
+details { margin: 8px 0; }
+details summary { cursor: pointer; font-size: 13px; color: var(--muted, #888); }
+.report { font-size: 12px; }
+.report > div { margin: 3px 0; }
+.report pre { max-height: 260px; overflow: auto; background: var(--bg); border: 1px solid var(--line); padding: 8px; border-radius: 6px; white-space: pre-wrap; }
+.equity { width: 100%; height: 120px; margin: 6px 0; }
+.equity .curve { fill: none; stroke: var(--good, #3c9); stroke-width: 1.5; }
+.equity .zero { stroke: var(--line, #444); }
+.equity .cut { stroke: var(--bad, #e55); stroke-dasharray: 4 3; }

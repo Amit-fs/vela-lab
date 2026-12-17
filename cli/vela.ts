@@ -423,3 +423,27 @@ export async function velaReadLoop(port: number): Promise<VelaLoopView | null> {
 /** Put the best loop result on the Vela chart ("Add to chart"). */
 export const velaAddToChart = (port: number) =>
     velaEval<boolean>(port, `(() => { const b = [...document.querySelectorAll('button')].filter((x) => x.innerText.trim() === 'Add to chart').pop(); b?.click(); return !!b; })()`);
+
+/** Send a plain (non-loop) message in the current Quant chat, e.g. the robustness report request. */
+export async function velaSend(port: number, text: string): Promise<boolean> {
+    return velaEval<boolean>(
+        port,
+        `(async () => {${HELPERS}
+        document.querySelector('[aria-label="Remove backtest loop"]')?.click(); await sleep(400);
+        const c = composer(); if (!c) return false;
+        c.focus(); setVal(c, ${JSON.stringify(text)}); await sleep(400);
+        const send = c.closest('form')?.querySelector('button[type=submit]');
+        if (send && !send.disabled) send.click(); else c.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, bubbles: true }));
+        await sleep(1500);
+        return true;
+      })()`,
+        30_000,
+    );
+}
+
+/** Whole text of the current Quant chat. */
+export const velaChatText = (port: number) => velaEval<string>(port, `(document.querySelector('[data-testid=quant-chat]') || document.body).innerText`);
+
+/** Quant still writing (any stop/cancel button shown)? */
+export const velaBusy = (port: number) =>
+    velaEval<boolean>(port, `!!document.querySelector('button[aria-label="Stop and keep results"],button[aria-label="Stop"],button[aria-label="Stop generating"],button[aria-label="Cancel"]')`);

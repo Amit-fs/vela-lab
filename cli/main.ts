@@ -1,11 +1,19 @@
 import { spawn } from 'node:child_process';
-import { existsSync, readFileSync, statSync, watchFile } from 'node:fs';
+import { existsSync, readFileSync, statSync, watchFile, writeFileSync } from 'node:fs';
 import { HOME, P, hasConfig, readConfig, writeConfig } from './paths';
 import { serverPort, startLoop, startSearch, startServer, status, stop } from './daemon';
 import { serve } from './server';
 import { runMcp } from './mcp';
 import { color as c, connectClaudeCode, connectClaudeDesktop, connectTradingView, connectVela, importVela, setup } from './setup';
 import { tvShow } from './tv';
+import { readJson } from './paths';
+import { applyFilters } from './filters';
+import { parseEntriesCsv, type LineupStrategy } from './report';
+import { readStrategies, readTries } from './strategies';
+import { velaEval, velaReadLoop } from './vela';
+
+declare const __VERSION__: string;
+const VERSION = typeof __VERSION__ === 'string' ? __VERSION__ : 'dev';
 
 const HELP = `${c.b('vela-lab')} — Backtest loop: invents new strategies and has LuxAlgo Vela test them until one meets your goals
 
@@ -21,6 +29,9 @@ const HELP = `${c.b('vela-lab')} — Backtest loop: invents new strategies and h
   vela-lab vela --import [dia|chrome|brave…] [--profile "Profile 1"]
                         copy your existing browser profile so Vela opens signed in
   vela-lab loop ETHUSDT.P 60   start a loop for another market / timeframe
+  vela-lab check [url]  re-run the filters on saved strategies and best tries, or on a Vela loop chat link
+  vela-lab lineup add <name> <trades.csv> [--score x] | list | rm <name>
+                        your live strategies (TradingView "List of trades" CSV) for the overlap check
   vela-lab search       legacy: always-on parameter search over the built-in strategies
   vela-lab tv           (re)connect TradingView Desktop (optional)
   vela-lab claude       (re)connect Claude Code / Desktop
@@ -182,6 +193,53 @@ switch (cmd) {
         await start(true);
         break;
     }
+    case 'check': {
+        const L = readConfig().loop;
+        const show = (name: string, crit: any[], sides: any) => {
+            const f = applyFilters(crit, L, sides ?? null);
+            console.log(`${f.pass ? c.g('✓ pass') : c.r('✗ fail')}  ${c.b(name)}${f.sides ? c.d(`  sides kept: ${[f.sides.long && 'long', f.sides.short && 'short'].filter(Boolean).join('+') || 'none'}`) : ''}`);
+            for (const k of f.checks) console.log(`    ${k.pass === false ? c.r('✗') : k.pass ? c.g('✓') : c.d('–')} ${k.name.padEnd(24)} ${c.d(k.target.padEnd(28))} IS ${k.is}${k.oos ? `  OOS ${k.oos}` : ''}`);
+        };
+        if (rest[0]?.startsWith('http')) {
+            const port = readConfig().vela.port;
+            await velaEval(port, `location.href = ${JSON.stringify(rest[0])}`).catch(() => {});
+            await new Promise((r) => setTimeout(r, 8000));
+            const v = await velaReadLoop(port);
+            if (!v) {
+                console.log(c.r('No loop card found in that chat (is the Vela window open and signed in?)'));
+                process.exit(1);
+            }
+            show(v.best ?? 'loop result', v.criteria, v.sides);
+            break;
+        }
+        const st = readStrategies(),
+            tr = readTries();
+        if (!st.length && !tr.length) console.log(c.d('Nothing saved yet. Pass a Vela chat link: vela-lab check https://vela.luxalgo.com/chart/…?chat=…'));
+        for (const x of st) show(x.name, x.criteria, x.sides);
+        for (const x of tr) show(`${x.name} ${c.d('(best try)')}`, x.criteria, null);
+        break;
+    }
+    case 'lineup': {
+        const list = readJson<LineupStrategy[]>(P.lineup) ?? [];
+        const save = (l: LineupStrategy[]) => writeFileSync(P.lineup, JSON.stringify(l));
+        if (rest[0] === 'add' && rest[1] && rest[2]) {
+            const entries = parseEntriesCsv(readFileSync(rest[2], 'utf8'));
+            if (!entries.length) {
+                console.log(c.r('No entries found in that CSV (export "List of trades" from TradingView Strategy Tester)'));
+                process.exit(1);
+            }
+            const si = rest.indexOf('--score');
+            save([...list.filter((x) => x.name !== rest[1]), { name: rest[1], entries, ...(si > 0 ? { score: Number(rest[si + 1]) } : {}) }]);
+            console.log(c.g(`✓ ${rest[1]}: ${entries.length} entries`));
+        } else if (rest[0] === 'rm' && rest[1]) {
+            save(list.filter((x) => x.name !== rest[1]));
+            console.log(c.g(`✓ removed ${rest[1]}`));
+        } else {
+            if (!list.length) console.log(c.d('Lineup empty. Add each live strategy: vela-lab lineup add APX apx-trades.csv'));
+            for (const x of list) console.log(`  ${c.b(x.name)}  ${x.entries.length} entries${x.score != null ? ` · score ${x.score}` : ''}`);
+        }
+        break;
+    }
     case 'search':
         startSearch();
         console.log('legacy search started (leaderboard in the UI)');
@@ -240,7 +298,7 @@ switch (cmd) {
         break;
     case '-v':
     case '--version':
-        console.log('0.3.3');
+        console.log(VERSION);
         break;
     default:
         console.log(HELP);

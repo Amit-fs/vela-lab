@@ -2,6 +2,7 @@
 // before a strategy is posted. Vela's whole-result gates miss one-trade/one-side wins; these catch most of them.
 import type { LoopConfig } from './paths';
 import type { VelaCriterion, VelaSides } from './vela';
+import { boundaryTrades, deflate, familyOf, overlap, pfWithoutBestDayCluster, pfWithoutBestDays, sideStats, type LineupStrategy, type Report } from './report';
 
 export interface FilterCheck {
     name: string;
@@ -52,17 +53,15 @@ export function applyFilters(criteria: VelaCriterion[], L: LoopConfig, sides: Ve
         tOos = num(tr?.oos);
     checks.push({ name: 'Trades', target: `≥ ${L.minTrades} IS, ≥ ${L.minTradesOos} OOS`, is: fmt(tIs), oos: fmt(tOos), pass: tIs == null || tOos == null ? null : tIs >= L.minTrades && tOos >= L.minTradesOos });
 
-    // Per side: profit factor ≥ minSidePf, else that side is switched off (a side is never added back).
+    // Per side: in-sample profit factor ≥ minSidePf, else that side is switched off. The side is chosen on
+    // in-sample only (never after seeing out-of-sample); out-of-sample must then confirm every kept side.
     let kept: FilterResult['sides'] = null;
     if (sides) {
-        const ok = (s: 'long' | 'short') => {
-            const pi = sides.is?.[s]?.pf,
-                po = sides.oos?.[s]?.pf;
-            return pi != null && po != null && pi >= L.minSidePf && po >= L.minSidePf;
-        };
-        kept = { long: L.direction !== 'short' && ok('long'), short: L.direction !== 'long' && ok('short') };
+        const isOk = (s: 'long' | 'short') => (sides.is?.[s]?.pf ?? -1) >= L.minSidePf;
+        kept = { long: L.direction !== 'short' && isOk('long'), short: L.direction !== 'long' && isOk('short') };
+        const oosOk = (['long', 'short'] as const).filter((s) => kept![s]).every((s) => (sides.oos?.[s]?.pf ?? -1) >= L.minSidePf);
         const f = (w: 'is' | 'oos') => `L ${fmt(sides[w]?.long?.pf ?? null)} · S ${fmt(sides[w]?.short?.pf ?? null)}`;
-        checks.push({ name: 'Profit factor per side', target: `≥ ${L.minSidePf}, else side off`, is: f('is'), oos: f('oos'), pass: kept.long || kept.short });
+        checks.push({ name: 'Profit factor per side', target: `≥ ${L.minSidePf}, else side off`, is: f('is'), oos: f('oos'), pass: (kept.long || kept.short) && oosOk });
     } else checks.push({ name: 'Profit factor per side', target: `≥ ${L.minSidePf}`, is: '—', oos: '—', pass: null });
 
     // Average trade = net profit ÷ trades, per kept side when Vela gives sides, else the whole result.
@@ -89,4 +88,103 @@ export function applyFilters(criteria: VelaCriterion[], L: LoopConfig, sides: Ve
     const pfOos = num(find(criteria, /profit factor/i)?.oos) ?? 0;
     const score = pfOos * (1 - Math.min(100, num(pbo?.is) ?? 0) / 100);
     return { pass, checks, sides: kept, score };
+}
+
+export interface Phase2Context {
+    /** Variants Vela tried in this run so far (for deflation). */
+    trials: number;
+    lineup: LineupStrategy[];
+    /** Bar length of the candidate's timeframe, in ms. */
+    barMs: number;
+    /** Families already posted in this batch. */
+    familiesFound: string[];
+    /** Candidate's Phase 1 score (to beat an overlapping lineup strategy). */
+    score: number;
+}
+export interface Phase2Result {
+    checks: FilterCheck[];
+    family: string;
+    sides: VelaSides | null;
+    deflated: ReturnType<typeof deflate>;
+    annualised: { is: number | null; oos: number | null };
+    overlap: { name: string; pct: number }[];
+    topTrades: Report['trades'];
+    boundary: number;
+}
+
+/** Phase 2 checks: window comparison, concentration, robustness runs, lineup fit. Needs Vela's report. */
+export function applyPhase2(criteria: VelaCriterion[], cardSides: VelaSides | null, rep: Report | null, text: string, L: LoopConfig, ctx: Phase2Context): Phase2Result {
+    const checks: FilterCheck[] = [];
+    const add = (name: string, target: string, is: string, oos: string, pass: boolean | null) => checks.push({ name, target, is, oos, pass });
+    const family = familyOf(`${text} ${rep?.params ?? ''} ${rep?.code?.slice(0, 4000) ?? ''}`);
+    const trades = rep?.trades ?? [];
+    const T = { is: trades.filter((t) => t.win === 'is'), oos: trades.filter((t) => t.win === 'oos') };
+    // per-side figures: Vela's card, else the report, else computed from the trade list
+    const sides: VelaSides | null = cardSides ?? rep?.sides ?? (trades.length ? { is: sideStats(T.is), oos: sideStats(T.oos) } : null);
+    const keptSides = (['long', 'short'] as const).filter((s) => L.direction !== (s === 'long' ? 'short' : 'long') && (sides?.is?.[s]?.pf ?? -1) >= L.minSidePf);
+
+    if (L.requireReport) add('Vela robustness report', 'received', rep ? `${trades.length} trades` : 'missing', '', !!rep);
+
+    // --- compare in-sample and out-of-sample
+    const pfc = criteria.find((c) => /profit factor/i.test(c.name));
+    const pIs = num(pfc?.is),
+        pOos = num(pfc?.oos);
+    const ratio = pIs && pOos != null ? pOos / pIs : null;
+    add('OOS ÷ IS profit factor', `${L.pfRatioMin} to ${L.pfRatioMax}`, fmt(ratio), '', ratio == null ? null : ratio >= L.pfRatioMin && ratio <= L.pfRatioMax);
+    if (sides) {
+        const bad = keptSides.filter((s) => !((sides.is?.[s]?.net ?? 0) > 0 && (sides.oos?.[s]?.net ?? 0) > 0));
+        add('Side consistency', 'each kept side profitable in both windows', keptSides.join('+') || 'none', bad.length ? `${bad.join('+')} lost` : 'ok', keptSides.length ? !bad.length : false);
+        const avg = (w: 'is' | 'oos') => {
+            const n = keptSides.reduce((a, s) => a + (sides[w]?.[s]?.net ?? 0), 0),
+                t = keptSides.reduce((a, s) => a + (sides[w]?.[s]?.trades ?? 0), 0);
+            return t ? n / t : null;
+        };
+        const ai = avg('is'),
+            ao = avg('oos');
+        add('Edge decay', `OOS avg trade ≥ ${L.minEdgeKeepPct}% of IS`, fmt(ai, true), fmt(ao, true), ai == null || ao == null ? null : ai <= 0 ? false : ao >= (ai * L.minEdgeKeepPct) / 100);
+    } else {
+        add('Side consistency', 'each kept side profitable in both windows', '—', '—', null);
+        add('Edge decay', `OOS avg trade ≥ ${L.minEdgeKeepPct}% of IS`, '—', '—', null);
+    }
+    add('Side chosen before testing', L.direction === 'both' ? 'sides switched on in-sample PF only' : `${L.direction} set before the run`, L.direction, '', true);
+
+    // --- concentration (trade list)
+    const has = trades.length > 0;
+    const no2 = { is: pfWithoutBestDays(T.is, 2), oos: pfWithoutBestDays(T.oos, 2) };
+    add('PF without the 2 best days', `≥ ${L.minPfNo2Days} each window`, fmt(no2.is), fmt(no2.oos), !has ? null : (no2.is ?? 0) >= L.minPfNo2Days && (no2.oos ?? 0) >= L.minPfNo2Days);
+    const cl = pfWithoutBestDayCluster(trades, 2);
+    add('PF without ±2 days of the best day', `≥ ${L.minPfNoBestDay}`, `${fmt(cl.pf)}${cl.day ? ` (best day ${cl.day})` : ''}`, '', !has ? null : (cl.pf ?? 0) >= L.minPfNoBestDay);
+    const bt = has && rep ? boundaryTrades(trades, rep.windows) : 0;
+    const bnd = rep?.boundary === true || bt > 0;
+    add('No trade across a window boundary', 'none', rep ? (bnd ? `${bt || 'yes'}` : 'none') : '—', '', rep ? !bnd : null);
+
+    // --- robustness runs
+    const wf = rep?.wf ?? [];
+    const wfPass = wf.length ? (wf.filter((x) => x >= L.wfMinPf).length / wf.length) * 100 : null;
+    add('Walk-forward', `PF ≥ ${L.wfMinPf} in ≥ ${L.wfMinPassPct}% of ${L.wfWindows} windows`, wf.length ? wf.map((x) => fmt(x)).join(' ') : '—', fmt(wfPass, true), wfPass == null ? null : wf.length >= Math.min(4, L.wfWindows) && wfPass >= L.wfMinPassPct);
+    const st = rep?.stress;
+    add('Uptrend stress window', `${L.stressStart}..${L.stressEnd}: PF ≥ ${L.stressMinPf}, DD ≤ ${L.stressMaxDd}%`, st ? `PF ${fmt(st.pf)} · DD ${fmt(st.dd, true)}` : '—', '', st?.pf == null ? null : st.pf >= L.stressMinPf && (st.dd == null || Math.abs(st.dd) <= L.stressMaxDd));
+    const cx = L.crossMarkets.map((m) => [m, rep?.cross[m.toUpperCase()] ?? null] as const);
+    add('Cross-market', `PF ≥ ${L.crossMinPf} on at least one of ${L.crossMarkets.join(', ')}`, cx.map(([m, v]) => `${m.replace(/USDT.*$/, '')} ${fmt(v)}`).join(' · '), '', cx.every(([, v]) => v == null) ? null : cx.some(([, v]) => (v ?? 0) >= L.crossMinPf));
+    add('Parameter stability', `±${L.paramShiftPct}%: PF ≥ ${L.paramMinPf} throughout`, fmt(rep?.paramMinPf ?? null), '', rep?.paramMinPf == null ? null : rep.paramMinPf >= L.paramMinPf);
+    add('Realistic fills', 'stop + slippage, funding over 8 h', rep?.funding == null ? '—' : rep.funding ? 'funding charged' : 'no funding', '', rep?.funding == null ? null : rep.funding);
+
+    // --- fit with the lineup
+    const ov = overlap(trades, ctx.lineup, ctx.barMs, 3);
+    const worst = ov.filter((o) => o.pct > L.maxOverlapPct && !(o.score != null && ctx.score > o.score));
+    add('Overlap with lineup', `≤ ${L.maxOverlapPct}% of entries within ±3 bars`, ctx.lineup.length ? ov.map((o) => `${o.name} ${fmt(o.pct, true)}`).join(' · ') : 'no lineup', '', !ctx.lineup.length || !has ? null : !worst.length);
+    const excluded = L.excludeFamilies.includes(family);
+    const dup = L.onePerFamily && ctx.familiesFound.includes(family);
+    add('Design family', `not ${L.excludeFamilies.join(', ') || '—'}; one per batch`, family, dup ? 'already found this batch' : '', !excluded && !dup);
+
+    // --- attempt count
+    const kept = trades.filter((t) => keptSides.includes(t.dir) || !sides);
+    const deflated = deflate(kept.map((t) => t.pnl), ctx.trials);
+    add('Deflated for attempts', `${ctx.trials} variants tried`, `DSR ${fmt(deflated.dsr)} · PF ${fmt(deflated.deflatedPf)}`, '', null);
+
+    const net = criteria.find((c) => /net profit/i.test(c.name));
+    const days = (w: [number, number] | null | undefined) => (w ? (w[1] - w[0]) / 864e5 : 0);
+    const ann = { is: rep?.windows.is ? annualised(num(net?.is) ?? 0, days(rep.windows.is)) : null, oos: rep?.windows.oos ? annualised(num(net?.oos) ?? 0, days(rep.windows.oos)) : null };
+    const topTrades = [...trades].sort((a, b) => b.pnl - a.pnl).slice(0, 5);
+    return { checks, family, sides, deflated, annualised: ann, overlap: ov, topTrades, boundary: bt };
 }

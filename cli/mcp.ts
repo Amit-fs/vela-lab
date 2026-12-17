@@ -29,7 +29,7 @@ const tools: Array<{ name: string; description: string; inputSchema: object; run
             }
             const s = await status();
             const l = (s.loop ?? {}) as Record<string, any>;
-            return { running: s.loopRunning, status: l.status, message: l.message, round: l.round, found: s.strategies.slice(0, 10), winner: l.winner ? { strategy: l.winner.vela?.best, criteria: l.winner.vela?.criteria, description: l.winner.vela?.description, velaChat: l.winner.chatUrl } : null, rounds: (l.rounds ?? []).map((r: any) => ({ n: r.n, idea: r.idea, velaBest: r.vela?.best, meets: r.vela?.meets, velaPassed: r.velaPassed, passed: r.passed, failedFilters: r.filters?.checks?.filter((x: any) => x.pass === false).map((x: any) => x.name) })), vela: s.vela, ui: s.url };
+            return { running: s.loopRunning, status: l.status, message: l.message, round: l.round, found: s.strategies.slice(0, 10), winner: l.winner ? { strategy: l.winner.vela?.best, criteria: l.winner.vela?.criteria, description: l.winner.vela?.description, velaChat: l.winner.chatUrl } : null, rounds: (l.rounds ?? []).map((r: any) => ({ n: r.n, idea: r.idea, velaBest: r.vela?.best, meets: r.vela?.meets, velaPassed: r.velaPassed, passed: r.passed, failedFilters: [...(r.filters?.checks ?? []), ...(r.phase2?.checks ?? [])].filter((x: any) => x.pass === false).map((x: any) => x.name) })), vela: s.vela, ui: s.url };
         },
     },
     { name: 'vela_status', description: 'Status of the strategy search (running?, progress, verified count) and the local UI URL.', inputSchema: { type: 'object', properties: {} }, run: async () => status() },

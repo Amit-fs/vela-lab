@@ -2,7 +2,8 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { P } from './paths';
 import type { VelaCriterion, VelaSides } from './vela';
-import type { FilterCheck } from './filters';
+import type { FilterCheck, Phase2Result } from './filters';
+import type { Report, Trade } from './report';
 
 export interface FoundStrategy {
     id: string;
@@ -19,8 +20,17 @@ export interface FoundStrategy {
     filters?: FilterCheck[];
     sides?: VelaSides | null;
     keptSides?: { long: boolean; short: boolean } | null;
-    /** Rank score: out-of-sample PF discounted by PBO. */
+    /** Rank score: deflated PF (or OOS PF) discounted by PBO. */
     score?: number;
+    family?: string;
+    direction?: string;
+    /** Vela's robustness report (params, code, exit mix, costs, WF, stress, cross-market, trade list). */
+    report?: Omit<Report, 'raw'> | null;
+    /** Real annualised return per window (replaces Vela's CAGR). */
+    annualised?: Phase2Result['annualised'];
+    deflated?: Phase2Result['deflated'];
+    overlap?: Phase2Result['overlap'];
+    topTrades?: Trade[];
 }
 
 /** Strategies ranked best first (score), unscored (pre-0.3.4) after, newest first. */

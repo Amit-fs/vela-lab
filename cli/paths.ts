@@ -24,6 +24,7 @@ export const P = {
     loopLog: join(HOME, 'loop.log'),
     strategies: join(HOME, 'strategies.json'),
     tries: join(HOME, 'tries.json'),
+    lineup: join(HOME, 'lineup.json'),
 };
 
 export interface Config {
@@ -62,6 +63,36 @@ export interface LoopConfig {
     minSidePf: number;
     minAvgTradePct: number;
     maxLargestTradePct: number;
+    // ---- Phase 2 (needs Vela's robustness report: trade list + extra runs) ----
+    /** Ask Quant for the robustness report and reject a candidate without one. */
+    requireReport: boolean;
+    pfRatioMin: number;
+    pfRatioMax: number;
+    /** Out-of-sample average trade must keep this % of in-sample. */
+    minEdgeKeepPct: number;
+    minPfNo2Days: number;
+    minPfNoBestDay: number;
+    wfStart: string;
+    wfEnd: string;
+    wfWindows: number;
+    wfMinPf: number;
+    wfMinPassPct: number;
+    stressStart: string;
+    stressEnd: string;
+    stressMinPf: number;
+    stressMaxDd: number;
+    crossMarkets: string[];
+    crossMinPf: number;
+    paramShiftPct: number;
+    paramMinPf: number;
+    /** Max % of entries within ±3 bars of a same-side entry of a lineup strategy (~/.vela-lab/lineup.json). */
+    maxOverlapPct: number;
+    excludeFamilies: string[];
+    onePerFamily: boolean;
+    /** Search order-flow ideas (real CVD and funding) — only once that data is available in Vela. */
+    orderFlow: boolean;
+    /** Parked ideas re-tested first, then the search directions. */
+    parked: string[];
 }
 export const DEFAULT_LOOP: LoopConfig = {
     symbol: 'ETHUSDT.P',
@@ -78,12 +109,36 @@ export const DEFAULT_LOOP: LoopConfig = {
     commissionPct: 0.05,
     slippageTicks: 2,
     purgedCv: false,
-    maxRounds: 8,
+    maxRounds: 10,
     target: 5,
     direction: 'both',
     minSidePf: 1.2,
     minAvgTradePct: 0.2,
     maxLargestTradePct: 35,
+    requireReport: true,
+    pfRatioMin: 0.6,
+    pfRatioMax: 1.6,
+    minEdgeKeepPct: 50,
+    minPfNo2Days: 1.3,
+    minPfNoBestDay: 1.2,
+    wfStart: '2024-07-01',
+    wfEnd: '2026-07-01',
+    wfWindows: 6,
+    wfMinPf: 1.2,
+    wfMinPassPct: 75,
+    stressStart: '2023-10-01',
+    stressEnd: '2024-03-31',
+    stressMinPf: 0.9,
+    stressMaxDd: 10,
+    crossMarkets: ['BTCUSDT.P', 'SOLUSDT.P'],
+    crossMinPf: 1.1,
+    paramShiftPct: 20,
+    paramMinPf: 1.2,
+    maxOverlapPct: 30,
+    excludeFamilies: ['adx-ema-trend'],
+    onePerFamily: true,
+    orderFlow: false,
+    parked: ['#62, long only', '#25 Swing Continuation, short only', '#27, short only', '#47, with a fixed profit target', '#74, as a plain session breakout'],
 };
 export const DEFAULT_CONFIG: Config = { port: 5199, openBrowser: true, tradingview: { enabled: false, port: 9222 }, vela: { enabled: false, port: 9333 }, loop: DEFAULT_LOOP, claude: { code: false, desktop: false } };
 export const hasConfig = () => existsSync(P.config);

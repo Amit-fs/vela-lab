@@ -2,10 +2,11 @@
 // user's signed-in Vela window until one meets every goal. Each confirmed strategy is saved to
 // <VELA_HOME>/strategies.json; live state → loop.json (read by the UI, CLI and MCP).
 import { appendFileSync, writeFileSync } from 'node:fs';
-import { P, readConfig, writeConfig, type LoopConfig } from '../cli/paths';
-import { velaConnected, velaLaunch, velaReadLoop, velaSignedIn, velaStartLoop, velaTick, velaAddToChart, velaStop, type VelaLoopView } from '../cli/vela';
+import { P, readConfig, readJson, writeConfig, type LoopConfig } from '../cli/paths';
+import { velaBusy, velaChatText, velaConnected, velaLaunch, velaReadLoop, velaSend, velaSignedIn, velaStartLoop, velaTick, velaAddToChart, velaStop, type VelaLoopView } from '../cli/vela';
 import { readStrategies, readTries, type FoundStrategy } from '../cli/strategies';
-import { applyFilters, dropBadMetrics, type FilterResult } from '../cli/filters';
+import { applyFilters, applyPhase2, dropBadMetrics, type FilterResult, type Phase2Result } from '../cli/filters';
+import { extractReport, parseReport, reportRequest, type LineupStrategy, type Report } from '../cli/report';
 
 export interface LoopRound {
     n: number;
@@ -17,6 +18,12 @@ export interface LoopRound {
     velaPassed?: boolean;
     /** Wrapper filters on Vela's result (Phase 1). */
     filters?: FilterResult;
+    /** Phase 2: Vela's robustness report and the checks on it. */
+    report?: Omit<Report, 'raw'> | null;
+    phase2?: Phase2Result;
+    /** Per-round overrides from the idea (e.g. short-only on 4h). */
+    timeframe?: string;
+    direction?: LoopConfig['direction'];
     passed: boolean;
 }
 export interface LoopState {
@@ -36,17 +43,28 @@ const L = cfg.loop;
 const port = cfg.vela.port;
 const TFLABEL: Record<string, string> = { '15': '15m', '60': '1h', '240': '4h', '1D': '1D' };
 
-/** A different strategy family each round, so Vela explores instead of repeating itself. */
-const IDEAS = [
-    'trend-following (moving averages, breakouts, ADX filter)',
-    'mean reversion (RSI / Bollinger / VWAP deviation)',
-    'volatility breakout (ATR / range expansion / squeeze)',
-    'momentum with a higher-timeframe trend filter',
-    'market structure (swing highs/lows, break of structure, pullback entries)',
-    'volume-based (OBV, volume spikes, VWAP)',
-    'session / time-of-day behaviour',
-    'any original idea of your own',
+interface Idea {
+    text: string;
+    timeframe?: string;
+    direction?: LoopConfig['direction'];
+}
+/**
+ * Parked ideas first, then the review's search directions. ADX/EMA trend designs are left out (9 of 18 rejects);
+ * order flow only once real CVD/funding is available (config `orderFlow`).
+ */
+const IDEAS: Idea[] = [
+    ...L.parked.map((p): Idea => ({
+        text: `re-test the parked idea ${p}`,
+        direction: /long only/i.test(p) ? 'long' : /short only/i.test(p) ? 'short' : undefined,
+    })),
+    { text: 'mean reversion (RSI / Bollinger / VWAP deviation back to the mean)' },
+    { text: 'short-only with a fixed profit target', timeframe: '240', direction: 'short' },
+    { text: 'session breakout (opening range / session high-low) without stacked filters' },
+    ...(L.orderFlow ? [{ text: 'order flow from real CVD and funding rate' }] : []),
+    { text: 'any original idea of your own that is not an ADX/EMA trend design' },
 ];
+const ideaOf = (n: number) => IDEAS[(n - 1) % IDEAS.length];
+const BAR_MS: Record<string, number> = { '15': 9e5, '60': 36e5, '240': 144e5, '1D': 864e5 };
 
 const state: LoopState = {
     pid: process.pid,
@@ -104,17 +122,19 @@ async function ensureVela(): Promise<void> {
     }
 }
 
-function prompt(n: number): string {
-    const tf = TFLABEL[L.timeframe] ?? L.timeframe;
-    const idea = IDEAS[(n - 1) % IDEAS.length];
+function prompt(n: number, R: LoopConfig): string {
+    const tf = TFLABEL[R.timeframe] ?? R.timeframe;
+    const idea = ideaOf(n).text;
+    const L = R;
     const avoid = [...readStrategies().filter((s) => s.symbol === L.symbol).map((s) => s.name), ...state.rounds.map((r) => r.vela?.best).filter(Boolean)];
     const goals = `Goals: net profit ≥ ${L.minNetPct}%, profit factor ≥ ${L.minPf}, max drawdown ≤ ${L.maxDdPct}% in each window, at least ${L.minTrades} closed trades in sample and ${L.minTradesOos} out of sample, PBO ≤ ${L.maxPbo}%, commission ${L.commissionPct}% per side, ${L.slippageTicks} tick slippage. Each side traded must have profit factor ≥ ${L.minSidePf} on its own, average trade ≥ ${L.minAvgTradePct}%, and no single trade may supply more than ${L.maxLargestTradePct}% of gross profit. Always use a hard stop. Keep iterating until every goal is met in sample and out of sample.`;
     const dir = L.direction === 'long' ? 'long only' : L.direction === 'short' ? 'short only' : 'long and/or short';
-    return `Find a new, original strategy for ${L.symbol} ${tf} (${dir}). Explore: ${idea}.${avoid.length ? ` Make it different from these, already tried: ${[...new Set(avoid)].slice(-12).join('; ')}.` : ''} ${goals}`;
+    const fam = L.excludeFamilies.includes('adx-ema-trend') ? ' Do not use ADX/EMA trend-following designs.' : '';
+    return `Find a new, original strategy for ${L.symbol} ${tf} (${dir}). Explore: ${idea}.${fam} Stops must fill at the stop price plus slippage; charge funding on positions held over 8 hours.${avoid.length ? ` Make it different from these, already tried: ${[...new Set(avoid)].slice(-12).join('; ')}.` : ''} ${goals}`;
 }
 
-async function velaRound(round: LoopRound): Promise<boolean> {
-    const url = await velaStartLoop(port, prompt(round.n));
+async function velaRound(round: LoopRound, L: LoopConfig): Promise<boolean> {
+    const url = await velaStartLoop(port, prompt(round.n, L));
     log(`round ${round.n}: Vela loop started (${round.idea}) ${url}`);
     const crit = {
         commissionPct: L.commissionPct,
@@ -129,7 +149,8 @@ async function velaRound(round: LoopRound): Promise<boolean> {
         minTradesOos: L.minTradesOos,
         maxPbo: L.maxPbo,
         purgedCv: L.purgedCv,
-        wanted: Math.max(1, L.target ?? 1),
+        // one candidate per Vela round; the wrapper collects `target` of them, filters and ranks them
+        wanted: 1,
         direction: L.direction,
     };
     const t0 = Date.now();
@@ -164,56 +185,119 @@ async function velaRound(round: LoopRound): Promise<boolean> {
     }
 }
 
-function record(round: LoopRound): FoundStrategy {
+/** Phase 2: ask Quant (same chat) for the robustness report and wait for it. */
+async function askReport(round: LoopRound, R: LoopConfig): Promise<Report | null> {
+    const v = round.vela!;
+    if (v.running || (await velaBusy(port).catch(() => false))) {
+        await velaStop(port).catch(() => {});
+        await waitUntil(async () => !(await velaBusy(port)), 120_000);
+    }
+    const nonce = `vl-${Date.now().toString(36)}`;
+    const tf = TFLABEL[R.timeframe] ?? R.timeframe;
+    if (!(await velaSend(port, reportRequest(R, v.best ?? 'the best strategy', nonce, tf)).catch(() => false))) {
+        log(`round ${round.n}: could not send the report request`);
+        return null;
+    }
+    state.message = `Vela Quant: robustness report for ${v.best} (trade list, walk-forward, stress window, ${R.crossMarkets.join('/')}, ±${R.paramShiftPct}% parameters)`;
+    save();
+    log(`round ${round.n}: asked Vela for the robustness report (${nonce})`);
+    const t0 = Date.now();
+    while (!stopping && Date.now() - t0 < 30 * 60e3) {
+        await sleep(15_000);
+        const text = await velaChatText(port).catch(() => '');
+        const raw = extractReport(text, nonce);
+        if (raw && !(await velaBusy(port).catch(() => false))) return parseReport(raw);
+    }
+    log(`round ${round.n}: no robustness report from Vela`);
+    return null;
+}
+
+const pboOf = (round: LoopRound) => {
+    const c = round.vela?.criteria.find((x) => /PBO|Overfitting/i.test(x.name));
+    return Number(c?.is?.replace(/[^\d.-]/g, '')) || 0;
+};
+
+function record(round: LoopRound, R: LoopConfig): FoundStrategy {
     const v = round.vela!;
     const f = round.filters!;
+    const p2 = round.phase2;
     const s: FoundStrategy = {
-        attempts: v.attempts,
-        filters: f.checks,
-        sides: v.sides,
-        keptSides: f.sides,
-        score: f.score,
         id: `${Date.now().toString(36)}`,
         name: v.best ?? `Strategy ${round.n}`,
         description: v.description,
-        symbol: L.symbol,
-        timeframe: L.timeframe,
+        symbol: R.symbol,
+        timeframe: R.timeframe,
         criteria: dropBadMetrics(v.criteria),
         url: v.url,
         foundAt: new Date().toISOString(),
+        attempts: v.attempts,
+        filters: [...f.checks, ...(p2?.checks ?? [])],
+        sides: p2?.sides ?? v.sides,
+        keptSides: f.sides,
+        score: score(round),
+        family: p2?.family,
+        direction: R.direction,
+        report: round.report ?? null,
+        annualised: p2?.annualised,
+        deflated: p2?.deflated,
+        overlap: p2?.overlap,
+        topTrades: p2?.topTrades,
     };
     writeFileSync(P.strategies, JSON.stringify([s, ...readStrategies()], null, 1));
     return s;
 }
+/** Rank score: deflated out-of-sample-confirmed PF when the trade list is known, else OOS PF; discounted by PBO. */
+const score = (round: LoopRound) => {
+    const base = round.phase2?.deflated.deflatedPf ?? null;
+    return base != null && isFinite(base) ? +(base * (1 - Math.min(100, pboOf(round)) / 100)).toFixed(3) : round.filters?.score ?? 0;
+};
 
 async function main() {
     const target = Math.max(1, L.target ?? 1);
     log(`loop start · ${L.symbol} ${L.timeframe} · find ${target} · LuxAlgo Vela Quant`);
     await ensureVela();
     let found = 0;
+    const lineup = readJson<LineupStrategy[]>(P.lineup) ?? [];
+    const families: string[] = [];
     for (let n = 1; n <= Math.max(1, L.maxRounds) && !stopping; n++) {
         await ensureVela();
         state.round = n;
         state.status = 'vela';
-        const round: LoopRound = { n, idea: IDEAS[(n - 1) % IDEAS.length], startedAt: new Date().toISOString(), vela: null, passed: false };
+        const idea = ideaOf(n);
+        const R: LoopConfig = { ...L, timeframe: idea.timeframe ?? L.timeframe, direction: idea.direction ?? L.direction };
+        const round: LoopRound = { n, idea: idea.text, timeframe: R.timeframe, direction: R.direction, startedAt: new Date().toISOString(), vela: null, passed: false };
         state.rounds.push(round);
         save();
-        round.velaPassed = await velaRound(round);
-        if (round.vela) round.filters = applyFilters(round.vela.criteria, L, round.vela.sides);
+        round.velaPassed = await velaRound(round, R);
+        if (round.vela) round.filters = applyFilters(round.vela.criteria, R, round.vela.sides);
+        // Phase 2 only for candidates that already pass Vela and Phase 1 (each report costs Quant usage).
+        if (round.velaPassed && round.filters?.pass && !stopping) {
+            const rep = R.requireReport ? await askReport(round, R) : null;
+            if (rep) {
+                const { raw: _raw, ...rest } = rep;
+                round.report = rest;
+                // per-side figures Vela's card did not show: re-run Phase 1 with the report's
+                if (!round.vela!.sides && rep.sides) round.filters = applyFilters(round.vela!.criteria, R, rep.sides);
+            }
+            const trials = state.rounds.reduce((a, r) => a + (r.vela?.attempts ?? 0), 0);
+            round.phase2 = applyPhase2(round.vela!.criteria, round.vela!.sides, rep, `${round.vela!.best} ${round.vela!.description ?? ''}`, R, { trials, lineup, barMs: BAR_MS[R.timeframe] ?? 36e5, familiesFound: families, score: round.filters!.score });
+        }
         // Post only if Vela passed it AND every wrapper filter passes (checked per window).
-        round.passed = !!round.velaPassed && !!round.filters?.pass;
+        const failed = [...(round.filters?.checks ?? []), ...(round.phase2?.checks ?? [])].filter((c) => c.pass === false).map((c) => c.name);
+        round.passed = !!round.velaPassed && !!round.filters && !failed.length && (!R.requireReport || !!round.phase2);
         round.endedAt = new Date().toISOString();
-        if (round.velaPassed && !round.passed) log(`round ${n}: Vela passed ${round.vela?.best} but the filters rejected it: ${round.filters!.checks.filter((c) => c.pass === false).map((c) => c.name).join(', ')}`);
+        if (round.velaPassed && !round.passed) log(`round ${n}: Vela passed ${round.vela?.best} but the filters rejected it: ${failed.join(', ')}`);
         save();
         if (round.passed && round.vela) {
             await velaAddToChart(port).catch(() => false);
-            const s = record(round);
+            const s = record(round, R);
+            if (round.phase2) families.push(round.phase2.family);
             found++;
             state.winner = { ...round, chatUrl: round.vela.url };
-            log(`FOUND ${s.name}`);
+            log(`FOUND ${s.name} (score ${s.score})`);
             if (found >= target) {
                 state.status = 'found';
-                state.message = `New strategy: ${s.name}`;
+                state.message = `Found ${found} strategies — ranked in the UI`;
                 save();
                 return;
             }
@@ -221,13 +305,13 @@ async function main() {
         }
         if (round.vela?.best) {
             const v = round.vela;
-            const t = { name: v.best!, description: v.description, symbol: L.symbol, timeframe: L.timeframe, idea: round.idea, attempts: v.attempts, meets: v.meets, criteria: dropBadMetrics(v.criteria), filters: round.filters?.checks, url: v.url, at: new Date().toISOString() };
+            const t = { name: v.best!, description: v.description, symbol: R.symbol, timeframe: R.timeframe, idea: round.idea, attempts: v.attempts, meets: v.meets, criteria: dropBadMetrics(v.criteria), filters: [...(round.filters?.checks ?? []), ...(round.phase2?.checks ?? [])], url: v.url, at: new Date().toISOString() };
             writeFileSync(P.tries, JSON.stringify([t, ...readTries()].slice(0, 50), null, 1));
         }
         if (!round.velaPassed) log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
     }
     state.status = stopping ? 'stopped' : found ? 'found' : 'exhausted';
-    state.message = stopping ? 'Stopped' : found ? `Found ${found} strategies` : `No strategy met every goal after ${L.maxRounds} rounds — loosen a goal or raise max rounds`;
+    state.message = stopping ? 'Stopped' : found ? `Found ${found} strategies` : `No strategy passed every goal and filter after ${L.maxRounds} rounds — loosen a goal or raise max rounds`;
     save();
 }
 
