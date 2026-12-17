@@ -5,6 +5,7 @@ import { appendFileSync, writeFileSync } from 'node:fs';
 import { P, readConfig, writeConfig, type LoopConfig } from '../cli/paths';
 import { velaConnected, velaLaunch, velaReadLoop, velaSignedIn, velaStartLoop, velaTick, velaAddToChart, velaStop, type VelaLoopView } from '../cli/vela';
 import { readStrategies, readTries, type FoundStrategy } from '../cli/strategies';
+import { applyFilters, dropBadMetrics, type FilterResult } from '../cli/filters';
 
 export interface LoopRound {
     n: number;
@@ -12,6 +13,10 @@ export interface LoopRound {
     startedAt: string;
     endedAt?: string;
     vela: VelaLoopView | null;
+    /** Vela said it met every goal. */
+    velaPassed?: boolean;
+    /** Wrapper filters on Vela's result (Phase 1). */
+    filters?: FilterResult;
     passed: boolean;
 }
 export interface LoopState {
@@ -103,8 +108,9 @@ function prompt(n: number): string {
     const tf = TFLABEL[L.timeframe] ?? L.timeframe;
     const idea = IDEAS[(n - 1) % IDEAS.length];
     const avoid = [...readStrategies().filter((s) => s.symbol === L.symbol).map((s) => s.name), ...state.rounds.map((r) => r.vela?.best).filter(Boolean)];
-    const goals = `Goals: net profit ≥ ${L.minNetPct}%, profit factor ≥ ${L.minPf}, max drawdown ≤ ${L.maxDdPct}%, at least ${L.minTrades} closed trades, commission ${L.commissionPct}% per side, ${L.slippageTicks} tick slippage. Keep iterating until every goal is met in sample and out of sample.`;
-    return `Find a new, original strategy for ${L.symbol} ${tf} (long and/or short). Explore: ${idea}.${avoid.length ? ` Make it different from these, already tried: ${[...new Set(avoid)].slice(-12).join('; ')}.` : ''} ${goals}`;
+    const goals = `Goals: net profit ≥ ${L.minNetPct}%, profit factor ≥ ${L.minPf}, max drawdown ≤ ${L.maxDdPct}% in each window, at least ${L.minTrades} closed trades in sample and ${L.minTradesOos} out of sample, PBO ≤ ${L.maxPbo}%, commission ${L.commissionPct}% per side, ${L.slippageTicks} tick slippage. Each side traded must have profit factor ≥ ${L.minSidePf} on its own, average trade ≥ ${L.minAvgTradePct}%, and no single trade may supply more than ${L.maxLargestTradePct}% of gross profit. Always use a hard stop. Keep iterating until every goal is met in sample and out of sample.`;
+    const dir = L.direction === 'long' ? 'long only' : L.direction === 'short' ? 'short only' : 'long and/or short';
+    return `Find a new, original strategy for ${L.symbol} ${tf} (${dir}). Explore: ${idea}.${avoid.length ? ` Make it different from these, already tried: ${[...new Set(avoid)].slice(-12).join('; ')}.` : ''} ${goals}`;
 }
 
 async function velaRound(round: LoopRound): Promise<boolean> {
@@ -118,11 +124,13 @@ async function velaRound(round: LoopRound): Promise<boolean> {
         minPfIs: L.minPf,
         minPfOos: L.minPfOos,
         maxDdIs: L.maxDdPct,
-        maxDdOos: L.maxDdOosPct,
+        maxDdOos: L.maxDdPct, // same drawdown cap in each window
         minTradesIs: L.minTrades,
         minTradesOos: L.minTradesOos,
         maxPbo: L.maxPbo,
         purgedCv: L.purgedCv,
+        wanted: Math.max(1, L.target ?? 1),
+        direction: L.direction,
     };
     const t0 = Date.now();
     let sawRunning = false;
@@ -158,13 +166,19 @@ async function velaRound(round: LoopRound): Promise<boolean> {
 
 function record(round: LoopRound): FoundStrategy {
     const v = round.vela!;
+    const f = round.filters!;
     const s: FoundStrategy = {
+        attempts: v.attempts,
+        filters: f.checks,
+        sides: v.sides,
+        keptSides: f.sides,
+        score: f.score,
         id: `${Date.now().toString(36)}`,
         name: v.best ?? `Strategy ${round.n}`,
         description: v.description,
         symbol: L.symbol,
         timeframe: L.timeframe,
-        criteria: v.criteria,
+        criteria: dropBadMetrics(v.criteria),
         url: v.url,
         foundAt: new Date().toISOString(),
     };
@@ -184,8 +198,12 @@ async function main() {
         const round: LoopRound = { n, idea: IDEAS[(n - 1) % IDEAS.length], startedAt: new Date().toISOString(), vela: null, passed: false };
         state.rounds.push(round);
         save();
-        round.passed = await velaRound(round);
+        round.velaPassed = await velaRound(round);
+        if (round.vela) round.filters = applyFilters(round.vela.criteria, L, round.vela.sides);
+        // Post only if Vela passed it AND every wrapper filter passes (checked per window).
+        round.passed = !!round.velaPassed && !!round.filters?.pass;
         round.endedAt = new Date().toISOString();
+        if (round.velaPassed && !round.passed) log(`round ${n}: Vela passed ${round.vela?.best} but the filters rejected it: ${round.filters!.checks.filter((c) => c.pass === false).map((c) => c.name).join(', ')}`);
         save();
         if (round.passed && round.vela) {
             await velaAddToChart(port).catch(() => false);
@@ -203,10 +221,10 @@ async function main() {
         }
         if (round.vela?.best) {
             const v = round.vela;
-            const t = { name: v.best!, description: v.description, symbol: L.symbol, timeframe: L.timeframe, idea: round.idea, attempts: v.attempts, meets: v.meets, criteria: v.criteria, url: v.url, at: new Date().toISOString() };
+            const t = { name: v.best!, description: v.description, symbol: L.symbol, timeframe: L.timeframe, idea: round.idea, attempts: v.attempts, meets: v.meets, criteria: dropBadMetrics(v.criteria), filters: round.filters?.checks, url: v.url, at: new Date().toISOString() };
             writeFileSync(P.tries, JSON.stringify([t, ...readTries()].slice(0, 50), null, 1));
         }
-        log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
+        if (!round.velaPassed) log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
     }
     state.status = stopping ? 'stopped' : found ? 'found' : 'exhausted';
     state.message = stopping ? 'Stopped' : found ? `Found ${found} strategies` : `No strategy met every goal after ${L.maxRounds} rounds — loosen a goal or raise max rounds`;

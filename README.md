@@ -11,8 +11,9 @@ Setup connects **Claude Code / Claude Desktop** (MCP server `vela-lab`) and **Lu
 
 ### Backtest loop
 1. **Vela finds:** each round sends **Vela Quant's `/loop`** in your browser a request for a new, original strategy (a different family each round: trend, mean reversion, breakout, momentum, structure, volume…), with your goals written into Vela's plan (in-sample/out-of-sample net profit, PF, drawdown, trades and PBO). Vela builds, backtests and iterates.
-2. **Saved:** every strategy Vela confirms is added to your Vela chart and listed in the UI (`~/.vela-lab/strategies.json`).
-3. **Stop:** after *strategies to find* are confirmed, or *max rounds*. Each round uses Quant usage (one 30-minute loop). If the Vela window is closed, the loop opens it and waits for sign-in.
+2. **Filtered:** Vela's pass isn't enough. Each window (in-sample and out-of-sample) must separately pass: no ❌ from Vela, PBO ≤ 30%, drawdown ≤ 10%, trades ≥ 80 in-sample / 30 out-of-sample, profit factor ≥ 1.2 per side (a weaker side is switched off), average trade ≥ 0.2%, and no single trade above 35% of gross profit. The last two use Vela's Long/Short columns when it shows them. Vela's CAGR and Calmar are dropped because Vela annualises them wrongly. Defaults: 0.05% commission + 2 ticks slippage per side, direction long, short or both.
+3. **Saved and ranked:** every strategy that passes is added to your Vela chart and listed in the UI ranked by score (out-of-sample PF discounted by PBO), with the attempt number, Long/Short figures and a pass/fail mark for each filter (`~/.vela-lab/strategies.json`). Rejected ones show under *Best tries* with the filter that failed.
+4. **Stop:** after *strategies to find* (default 5) pass, or *max rounds*. Each round uses Quant usage (one 30-minute loop). If the Vela window is closed, the loop opens it and waits for sign-in.
 
 | CLI | |
 |---|---|

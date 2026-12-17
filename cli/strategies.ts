@@ -1,7 +1,8 @@
 // Strategies LuxAlgo Vela confirmed (newest first), kept across loop runs.
 import { existsSync, readFileSync } from 'node:fs';
 import { P } from './paths';
-import type { VelaCriterion } from './vela';
+import type { VelaCriterion, VelaSides } from './vela';
+import type { FilterCheck } from './filters';
 
 export interface FoundStrategy {
     id: string;
@@ -12,7 +13,18 @@ export interface FoundStrategy {
     criteria: VelaCriterion[];
     url: string;
     foundAt: string;
+    /** Vela attempt number the strategy came from. */
+    attempts?: number;
+    /** Wrapper filter results, per window. */
+    filters?: FilterCheck[];
+    sides?: VelaSides | null;
+    keptSides?: { long: boolean; short: boolean } | null;
+    /** Rank score: out-of-sample PF discounted by PBO. */
+    score?: number;
 }
+
+/** Strategies ranked best first (score), unscored (pre-0.3.4) after, newest first. */
+export const ranked = (list: FoundStrategy[]) => [...list].sort((a, b) => (b.score ?? -1) - (a.score ?? -1) || Date.parse(b.foundAt) - Date.parse(a.foundAt));
 
 export function readStrategies(): FoundStrategy[] {
     try {
@@ -32,6 +44,7 @@ export interface BestTry {
     attempts: number;
     meets: [number, number] | null;
     criteria: VelaCriterion[];
+    filters?: FilterCheck[];
     url: string;
     at: string;
 }

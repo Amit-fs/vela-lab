@@ -2,8 +2,11 @@
 import './style.css';
 
 type Crit = { name: string; op: string; target: string; is: string; isMet: boolean; oos: string; oosMet: boolean };
-type Strategy = { id: string; name: string; description: string | null; symbol: string; timeframe: string; criteria: Crit[]; url: string; foundAt: string };
-type Try = { name: string; description: string | null; symbol: string; timeframe: string; idea: string; attempts: number; meets: [number, number] | null; criteria: Crit[]; url: string; at: string; live?: boolean };
+type Check = { name: string; target: string; is: string; oos: string; pass: boolean | null };
+type Side = { pf: number | null; net: number | null; trades: number | null };
+type Sides = { is: { long?: Side; short?: Side } | null; oos: { long?: Side; short?: Side } | null };
+type Strategy = { id: string; name: string; description: string | null; symbol: string; timeframe: string; criteria: Crit[]; url: string; foundAt: string; attempts?: number; filters?: Check[]; sides?: Sides | null; keptSides?: { long: boolean; short: boolean } | null; score?: number };
+type Try = { name: string; description: string | null; symbol: string; timeframe: string; idea: string; attempts: number; meets: [number, number] | null; criteria: Crit[]; filters?: Check[]; url: string; at: string; live?: boolean };
 type Status = {
     loopRunning: boolean;
     loop: { status: string; message: string; startedAt: string; config: { symbol: string; timeframe: string }; rounds?: { idea: string; endedAt?: string; vela: { url: string; best: string | null; description: string | null; attempts: number; meets: [number, number] | null; criteria: Crit[] } | null }[] } | null;
@@ -13,13 +16,21 @@ type Status = {
 };
 
 const TF: Record<string, string> = { '15': '15m', '60': '1h', '240': '4h', '1D': '1D' };
-const FIELDS: [key: string, label: string, kind: 'text' | 'number' | 'tf'][] = [
+const FIELDS: [key: string, label: string, kind: 'text' | 'number' | 'tf' | 'dir'][] = [
     ['symbol', 'Market', 'text'],
     ['timeframe', 'Timeframe', 'tf'],
     ['minNetPct', 'Net profit ≥ %', 'number'],
     ['minPf', 'Profit factor ≥', 'number'],
     ['maxDdPct', 'Max drawdown ≤ %', 'number'],
-    ['minTrades', 'Trades ≥', 'number'],
+    ['minTrades', 'Trades ≥ (in-sample)', 'number'],
+    ['minTradesOos', 'Trades ≥ (out-of-sample)', 'number'],
+    ['maxPbo', 'PBO ≤ %', 'number'],
+    ['commissionPct', 'Commission % per side', 'number'],
+    ['slippageTicks', 'Slippage ticks', 'number'],
+    ['direction', 'Trade direction', 'dir'],
+    ['minSidePf', 'Profit factor per side ≥', 'number'],
+    ['minAvgTradePct', 'Average trade ≥ %', 'number'],
+    ['maxLargestTradePct', 'Largest trade ≤ % of gross profit', 'number'],
     ['target', 'Strategies to find', 'number'],
 ];
 
@@ -43,7 +54,9 @@ for (const [k, label, kind] of FIELDS) {
     const el =
         kind === 'tf'
             ? h('select', {}, ...Object.entries(TF).map(([v, t]) => h('option', { value: v }, t)))
-            : h('input', { type: kind, step: 'any', ...(kind === 'text' ? { placeholder: 'ETHUSDT.P' } : {}) });
+            : kind === 'dir'
+              ? h('select', {}, ...[['both', 'Long and short'], ['long', 'Long only'], ['short', 'Short only']].map(([v, t]) => h('option', { value: v }, t)))
+              : h('input', { type: kind, step: 'any', ...(kind === 'text' ? { placeholder: 'ETHUSDT.P' } : {}) });
     inputs[k] = el;
     form.append(h('label', {}, label, el));
 }
@@ -79,16 +92,30 @@ async function start() {
     setTimeout(refresh, 800);
 }
 
-function card(s: Strategy, fresh: boolean): HTMLElement {
+const checks = (f?: Check[]) =>
+    f?.length
+        ? h('div', { class: 'crit checks' }, ...f.map((c) => h('span', { title: `${c.target} · in-sample ${c.is}${c.oos ? ` · out-of-sample ${c.oos}` : ''}` }, h('b', { class: c.pass === false ? 'n' : c.pass ? 'y' : 'm' }, c.pass === false ? '✗' : c.pass ? '✓' : '–'), ` ${c.name}`)))
+        : null;
+const fx = (v: number | null | undefined) => (v == null ? '—' : String(+v.toFixed(2)));
+const sideRow = (s: Strategy) => {
+    if (!s.sides) return null;
+    const w = (k: 'is' | 'oos', side: 'long' | 'short') => { const x = s.sides![k]?.[side]; return `PF ${fx(x?.pf)} · ${fx(x?.net)}% · ${fx(x?.trades)} tr`; };
+    const kept = (side: 'long' | 'short') => (s.keptSides ? (s.keptSides[side] ? '' : ' (off)') : '');
+    return h('div', { class: 'meta' }, `Long${kept('long')}: IS ${w('is', 'long')} | OOS ${w('oos', 'long')}`, h('br'), `Short${kept('short')}: IS ${w('is', 'short')} | OOS ${w('oos', 'short')}`);
+};
+
+function card(s: Strategy, fresh: boolean, rank: number): HTMLElement {
     return h(
         'div',
         { class: 'card strat' },
-        h('h3', {}, s.name, fresh ? h('span', { class: 'new' }, 'NEW') : null),
-        h('div', { class: 'meta' }, `${s.symbol} · ${TF[s.timeframe] ?? s.timeframe} · ${ago(s.foundAt)}`),
+        h('h3', {}, s.score != null ? `#${rank} ` : '', s.name, fresh ? h('span', { class: 'new' }, 'NEW') : null),
+        h('div', { class: 'meta' }, `${s.symbol} · ${TF[s.timeframe] ?? s.timeframe}${s.attempts ? ` · attempt ${s.attempts}` : ''}${s.score != null ? ` · score ${fx(s.score)}` : ''} · ${ago(s.foundAt)}`),
         s.description ? h('p', {}, s.description) : null,
         s.criteria?.length
             ? h('div', { class: 'crit' }, ...s.criteria.map((c) => h('span', { title: `in-sample ${c.is} · out-of-sample ${c.oos}` }, `${c.name} `, h('b', { class: c.isMet && c.oosMet ? 'y' : 'n' }, c.oos || c.is))))
             : null,
+        sideRow(s),
+        checks(s.filters),
         h('a', { href: s.url, target: '_blank', rel: 'noopener' }, 'Open in Vela ↗'),
     );
 }
@@ -103,6 +130,7 @@ function tryCard(t: Try): HTMLElement {
         t.criteria?.length
             ? h('div', { class: 'crit' }, ...t.criteria.map((c) => h('span', { title: `in-sample ${c.is} · out-of-sample ${c.oos}` }, `${c.name} `, h('b', { class: c.isMet && c.oosMet ? 'y' : 'n' }, c.oos || c.is))))
             : null,
+        checks(t.filters),
         h('a', { href: t.url, target: '_blank', rel: 'noopener' }, 'Open in Vela ↗'),
     );
 }
@@ -136,7 +164,7 @@ async function refresh() {
     const all = [...live, ...(s.tries ?? [])];
     triesHead.hidden = !all.length;
     tries.replaceChildren(...all.slice(0, 20).map(tryCard));
-    list.replaceChildren(...(s.strategies.length ? s.strategies.map((x) => card(x, Date.parse(x.foundAt) >= runStart)) : [h('div', { class: 'card empty' }, 'No strategies yet. Vela will add them here as soon as one meets every goal.')]));
+    list.replaceChildren(...(s.strategies.length ? s.strategies.map((x, i) => card(x, Date.parse(x.foundAt) >= runStart, i + 1)) : [h('div', { class: 'card empty' }, 'No strategies yet. One shows here once Vela meets every goal and it passes every filter, in-sample and out-of-sample.')]));
 }
 
 refresh();

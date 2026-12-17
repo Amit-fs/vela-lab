@@ -15,12 +15,12 @@ const tools: Array<{ name: string; description: string; inputSchema: object; run
     {
         name: 'vela_loop',
         description: 'Backtest loop: LuxAlgo Vela Quant /loop invents and backtests new strategies in the user\'s browser until one meets every goal, then stop. action=start (optionally with symbol e.g. ETHUSDT.P, timeframe 15/60/240/1D and goals), status, or stop.',
-        inputSchema: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['start', 'status', 'stop'] }, symbol: { type: 'string' }, timeframe: { type: 'string' }, minNetPct: { type: 'number' }, minPf: { type: 'number' }, maxDdPct: { type: 'number' }, minTrades: { type: 'number' }, maxRounds: { type: 'number' } } },
+        inputSchema: { type: 'object', required: ['action'], properties: { action: { type: 'string', enum: ['start', 'status', 'stop'] }, symbol: { type: 'string' }, timeframe: { type: 'string' }, minNetPct: { type: 'number' }, minPf: { type: 'number' }, maxDdPct: { type: 'number' }, minTrades: { type: 'number' }, minTradesOos: { type: 'number' }, maxPbo: { type: 'number' }, direction: { type: 'string', enum: ['both', 'long', 'short'] }, target: { type: 'number' }, maxRounds: { type: 'number' } } },
         run: async (a) => {
             if (a.action === 'stop') return { stopped: stop('loop') };
             if (a.action === 'start') {
                 const c = readConfig();
-                for (const k of ['symbol', 'timeframe', 'minNetPct', 'minPf', 'maxDdPct', 'minTrades', 'maxRounds'] as const) if (a[k] != null) (c.loop as any)[k] = k === 'symbol' ? String(a[k]).toUpperCase() : a[k];
+                for (const k of ['symbol', 'timeframe', 'minNetPct', 'minPf', 'maxDdPct', 'minTrades', 'minTradesOos', 'maxPbo', 'direction', 'target', 'maxRounds'] as const) if (a[k] != null) (c.loop as any)[k] = k === 'symbol' ? String(a[k]).toUpperCase() : a[k];
                 writeConfig(c);
                 stop('loop');
                 await new Promise((r) => setTimeout(r, 400));
@@ -29,7 +29,7 @@ const tools: Array<{ name: string; description: string; inputSchema: object; run
             }
             const s = await status();
             const l = (s.loop ?? {}) as Record<string, any>;
-            return { running: s.loopRunning, status: l.status, message: l.message, round: l.round, found: s.strategies.slice(0, 10), winner: l.winner ? { strategy: l.winner.vela?.best, criteria: l.winner.vela?.criteria, description: l.winner.vela?.description, velaChat: l.winner.chatUrl } : null, rounds: (l.rounds ?? []).map((r: any) => ({ n: r.n, idea: r.idea, velaBest: r.vela?.best, meets: r.vela?.meets, passed: r.passed })), vela: s.vela, ui: s.url };
+            return { running: s.loopRunning, status: l.status, message: l.message, round: l.round, found: s.strategies.slice(0, 10), winner: l.winner ? { strategy: l.winner.vela?.best, criteria: l.winner.vela?.criteria, description: l.winner.vela?.description, velaChat: l.winner.chatUrl } : null, rounds: (l.rounds ?? []).map((r: any) => ({ n: r.n, idea: r.idea, velaBest: r.vela?.best, meets: r.vela?.meets, velaPassed: r.velaPassed, passed: r.passed, failedFilters: r.filters?.checks?.filter((x: any) => x.pass === false).map((x: any) => x.name) })), vela: s.vela, ui: s.url };
         },
     },
     { name: 'vela_status', description: 'Status of the strategy search (running?, progress, verified count) and the local UI URL.', inputSchema: { type: 'object', properties: {} }, run: async () => status() },

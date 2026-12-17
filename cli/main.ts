@@ -77,7 +77,7 @@ async function printStats(): Promise<void> {
     const lp = (s.loop ?? null) as Record<string, any> | null;
     const cfg = readConfig();
     const L = lp?.config ?? cfg.loop;
-    console.log(`\n${c.b('◆ Vela Lab')}  ${c.b(L.symbol + ' ' + (TFL[L.timeframe] ?? L.timeframe))}  ${c.d(`goals: net ≥ ${L.minNetPct}% · PF ≥ ${L.minPf} · DD ≤ ${L.maxDdPct}% · trades ≥ ${L.minTrades}`)}`);
+    console.log(`\n${c.b('◆ Vela Lab')}  ${c.b(L.symbol + ' ' + (TFL[L.timeframe] ?? L.timeframe))}  ${c.d(`goals: net ≥ ${L.minNetPct}% · PF ≥ ${L.minPf} · DD ≤ ${L.maxDdPct}% · trades ≥ ${L.minTrades}/${L.minTradesOos ?? '—'} · PBO ≤ ${L.maxPbo}% · side PF ≥ ${L.minSidePf ?? '—'} · avg trade ≥ ${L.minAvgTradePct ?? '—'}% · ${L.direction ?? 'both'}`)}`);
     if (!lp) console.log(c.d('  Loop not started yet — run `vela-lab start`'));
     else {
         const end = s.loopRunning ? Date.now() : Date.parse(lp.updatedAt);
@@ -88,7 +88,7 @@ async function printStats(): Promise<void> {
             console.log('\n  ' + c.d('#   idea                                   attempts  best so far                        goals   result'));
             for (const r of rounds) {
                 const v = r.vela;
-                const res = r.passed ? c.g('✓ found') : r.endedAt ? c.d('no') : c.y('running');
+                const res = r.passed ? c.g('✓ found') : r.velaPassed ? c.r('✗ filtered') : r.endedAt ? c.d('no') : c.y('running');
                 console.log(`  ${String(r.n).padEnd(3)} ${String(r.idea ?? '').slice(0, 38).padEnd(38)} ${String(v?.attempts ?? 0).padStart(8)}  ${String(v?.best ?? '—').slice(0, 33).padEnd(33)} ${(v?.meets ? v.meets.join('/') : '—').padEnd(7)} ${res}`);
             }
             const attempts = rounds.reduce((a, r) => a + (r.vela?.attempts ?? 0), 0);
@@ -99,9 +99,11 @@ async function printStats(): Promise<void> {
     console.log(`\n${c.b('Strategies found')} ${c.d(`(${found.length})`)}`);
     if (!found.length) console.log(c.d('  none yet'));
     for (const f of found.slice(0, 10)) {
-        console.log(`  ${c.g('●')} ${c.b(f.name)}  ${c.d(`${f.symbol} ${TFL[f.timeframe] ?? f.timeframe} · ${new Date(f.foundAt).toLocaleString()}`)}`);
+        console.log(`  ${c.g('●')} ${c.b(f.name)}  ${c.d(`${f.symbol} ${TFL[f.timeframe] ?? f.timeframe}${f.attempts ? ` · attempt ${f.attempts}` : ''}${f.score != null ? ` · score ${f.score.toFixed(2)}` : ''} · ${new Date(f.foundAt).toLocaleString()}`)}`);
         if (f.description) console.log(c.d('    ' + f.description));
         if (f.criteria?.length) console.log('    ' + f.criteria.map((k) => `${k.name} ${k.isMet && k.oosMet ? c.g(k.oos || k.is) : c.r(k.oos || k.is)}`).join(' · '));
+        if (f.sides) for (const sd of ['long', 'short'] as const) console.log(c.d(`    ${sd}${f.keptSides && !f.keptSides[sd] ? ' (off)' : ''}: IS PF ${f.sides.is?.[sd]?.pf ?? '—'} · OOS PF ${f.sides.oos?.[sd]?.pf ?? '—'}`));
+        if (f.filters?.length) console.log('    ' + f.filters.map((k) => (k.pass === false ? c.r('✗ ') : k.pass ? c.g('✓ ') : c.d('– ')) + k.name).join(' · '));
         console.log(c.d('    ' + f.url));
     }
     console.log('');

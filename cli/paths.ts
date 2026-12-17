@@ -54,8 +54,14 @@ export interface LoopConfig {
     purgedCv: boolean;
     /** Vela loop rounds before giving up (each round = one Quant /loop, ≤30 min). */
     maxRounds: number;
-    /** Strategies to find before the loop stops. */
+    /** Strategies to find before the loop stops (each filtered and ranked by the wrapper). */
     target: number;
+    /** Trade direction Vela may use. */
+    direction: 'both' | 'long' | 'short';
+    /** Wrapper filters (Phase 1), checked on in-sample and out-of-sample separately. */
+    minSidePf: number;
+    minAvgTradePct: number;
+    maxLargestTradePct: number;
 }
 export const DEFAULT_LOOP: LoopConfig = {
     symbol: 'ETHUSDT.P',
@@ -64,22 +70,29 @@ export const DEFAULT_LOOP: LoopConfig = {
     minNetOosPct: 8,
     minPf: 1.5,
     minPfOos: 1.25,
-    maxDdPct: 15,
-    maxDdOosPct: 18,
-    minTrades: 40,
-    minTradesOos: 15,
-    maxPbo: 50,
-    commissionPct: 0.075,
-    slippageTicks: 1,
+    maxDdPct: 10,
+    maxDdOosPct: 10,
+    minTrades: 80,
+    minTradesOos: 30,
+    maxPbo: 30,
+    commissionPct: 0.05,
+    slippageTicks: 2,
     purgedCv: false,
-    maxRounds: 6,
-    target: 1,
+    maxRounds: 8,
+    target: 5,
+    direction: 'both',
+    minSidePf: 1.2,
+    minAvgTradePct: 0.2,
+    maxLargestTradePct: 35,
 };
 export const DEFAULT_CONFIG: Config = { port: 5199, openBrowser: true, tradingview: { enabled: false, port: 9222 }, vela: { enabled: false, port: 9333 }, loop: DEFAULT_LOOP, claude: { code: false, desktop: false } };
 export const hasConfig = () => existsSync(P.config);
+/** Pre-0.3.4 defaults: a saved value still equal to one of these moves to the new (Phase 1 review) default. */
+const OLD_LOOP: Partial<LoopConfig> = { maxDdPct: 15, maxDdOosPct: 18, minTrades: 40, minTradesOos: 15, maxPbo: 50, commissionPct: 0.075, slippageTicks: 1, maxRounds: 6, target: 1 };
 export function readConfig(): Config {
     try {
         const c = JSON.parse(readFileSync(P.config, 'utf8'));
+        if (c.loop && c.loop.minSidePf == null) for (const [k, v] of Object.entries(OLD_LOOP)) if (c.loop[k] === v) delete c.loop[k];
         return { ...DEFAULT_CONFIG, ...c, tradingview: { ...DEFAULT_CONFIG.tradingview, ...c.tradingview }, vela: { ...DEFAULT_CONFIG.vela, ...c.vela }, loop: { ...DEFAULT_LOOP, ...c.loop }, claude: { ...DEFAULT_CONFIG.claude, ...c.claude } };
     } catch {
         return structuredClone(DEFAULT_CONFIG);

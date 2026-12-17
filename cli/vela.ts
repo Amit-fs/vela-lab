@@ -187,8 +187,12 @@ export interface VelaCriteria {
     minTradesOos?: number;
     maxPbo?: number;
     purgedCv?: boolean;
+    /** Strategies Vela should find before its loop stops (best-effort: only if the plan has that field). */
+    wanted?: number;
+    /** Trade direction (best-effort: only if the plan has that control; the prompt also states it). */
+    direction?: 'both' | 'long' | 'short';
 }
-const LABELS: Record<keyof Omit<VelaCriteria, 'purgedCv'>, string> = {
+const LABELS: Record<keyof Omit<VelaCriteria, 'purgedCv' | 'wanted' | 'direction'>, string> = {
     isSharePct: 'In-sample share of the range, in %',
     commissionPct: 'Commission',
     slippageTicks: 'Slippage in ticks',
@@ -248,7 +252,7 @@ export type VelaPhase = 'questions' | 'plan' | 'running' | 'done' | 'idle' | 'er
 /** One tick of the driver: answers Quant's questions (recommended), fills the plan, presses Execute. */
 export async function velaTick(port: number, crit: VelaCriteria): Promise<{ phase: VelaPhase; text: string; url: string }> {
     const fill = Object.entries(crit)
-        .filter(([k, v]) => k !== 'purgedCv' && v != null)
+        .filter(([k, v]) => k in LABELS && v != null)
         .map(([k, v]) => [LABELS[k as keyof typeof LABELS], v]);
     return velaEval(
         port,
@@ -266,6 +270,12 @@ export async function velaTick(port: number, crit: VelaCriteria): Promise<{ phas
             if (el) setVal(el, v);
             if (label.startsWith('Overfitting')) { const o = root.querySelector('input[aria-label="' + label.replace('in-sample', 'out-of-sample') + '"]'); if (o) setVal(o, v); }
           }
+          ${crit.wanted ? `{ const w = [...root.querySelectorAll('input')].find((e) => /strateg(y|ies) to find|number of strategies|strategies wanted/i.test(e.getAttribute('aria-label') || '')); if (w) setVal(w, ${crit.wanted}); }` : ''}
+          ${crit.direction && crit.direction !== 'both' ? `{ const want = ${JSON.stringify(crit.direction === 'long' ? 'Long only' : 'Short only')};
+            const sel = [...root.querySelectorAll('select')].find((e) => /direction/i.test((e.getAttribute('aria-label') || '') + (e.closest('label')?.innerText || '')));
+            const opt = sel && [...sel.options].find((o) => o.text.trim().toLowerCase().startsWith(want.split(' ')[0].toLowerCase()));
+            if (sel && opt) setVal(sel, opt.value);
+            else { const b = [...root.querySelectorAll('button,[role=radio],[role=tab]')].find((e) => new RegExp('^' + want.split(' ')[0] + '( only)?$', 'i').test(e.innerText.trim())); b?.click(); } }` : ''}
           ${crit.purgedCv ? `const sw = [...root.querySelectorAll('[role=switch],button[aria-pressed],input[type=checkbox]')].find((e) => /Purged/i.test((e.getAttribute('aria-label') || '') + (e.closest('label,div')?.innerText || '')));
           if (sw && !(sw.getAttribute('aria-checked') === 'true' || sw.checked)) { sw.click(); await sleep(300); }` : ''}
           await sleep(500); btn(/^Execute$/)?.click(); await sleep(1500);
@@ -296,6 +306,16 @@ export interface VelaCriterion {
     oos: string;
     oosMet: boolean;
 }
+/** Per-side results, when Vela's card shows Long / Short columns (best-effort parse). */
+export interface VelaSide {
+    pf: number | null;
+    net: number | null;
+    trades: number | null;
+}
+export interface VelaSides {
+    is: { long?: VelaSide; short?: VelaSide; largestShare?: number | null } | null;
+    oos: { long?: VelaSide; short?: VelaSide; largestShare?: number | null } | null;
+}
 export interface VelaLoopView {
     status: string;
     running: boolean;
@@ -306,6 +326,7 @@ export interface VelaLoopView {
     meets: [number, number] | null;
     description: string | null;
     criteria: VelaCriterion[];
+    sides: VelaSides | null;
     usage: string | null;
     timeLeft: string | null;
     url: string;
@@ -336,10 +357,58 @@ export function parseVelaLoop(text: string, url: string, running: boolean): Vela
         meets: meets ? [+meets[1], +meets[2]] : null,
         description: desc ? desc[1].trim() : null,
         criteria,
+        sides: parseSides(t),
         usage: t.match(/([<\d.]+%)\s*\nof weekly usage/)?.[1] ?? null,
         timeLeft: t.match(/([\d]+ min) left/)?.[1] ?? null,
         url,
     };
+}
+
+const n = (s?: string) => {
+    const m = s?.replace(/,/g, '').match(/-?\d+(?:\.\d+)?/);
+    return m ? Number(m[0]) : null;
+};
+
+/**
+ * Long / Short tables in the loop card: a header row with "Long" and "Short" (tab-separated) followed by metric rows,
+ * once per window ("In-sample" / "Out-of-sample" heading before it, else first = in-sample). Null when not shown.
+ */
+export function parseSides(t: string): VelaSides | null {
+    const lines = t.split('\n');
+    const out: VelaSides = { is: null, oos: null };
+    let win: 'is' | 'oos' | null = null;
+    for (let i = 0; i < lines.length; i++) {
+        const l = lines[i];
+        if (/^\s*in[- ]sample\b/i.test(l)) win = 'is';
+        else if (/^\s*out[- ]of[- ]sample\b/i.test(l)) win = 'oos';
+        const cols = l.split('\t').map((x) => x.trim());
+        const li = cols.findIndex((c) => /^long$/i.test(c)),
+            si = cols.findIndex((c) => /^short$/i.test(c));
+        if (li < 0 || si < 0) continue;
+        const w = win ?? (out.is ? 'oos' : 'is');
+        if (out[w]) continue;
+        const side: Record<'long' | 'short', VelaSide> = { long: { pf: null, net: null, trades: null }, short: { pf: null, net: null, trades: null } };
+        let largest: number | null = null,
+            gross: number | null = null;
+        for (let j = i + 1; j < Math.min(lines.length, i + 40); j++) {
+            const r = lines[j].split('\t').map((x) => x.trim());
+            if (r.length < 2) {
+                if (/sample/i.test(lines[j])) break;
+                continue;
+            }
+            const name = r[0];
+            const key = /profit factor/i.test(name) ? 'pf' : /net profit/i.test(name) ? 'net' : /(closed |total )?trades/i.test(name) && !/avg|average|largest/i.test(name) ? 'trades' : null;
+            if (key) {
+                side.long[key] ??= n(r[li]);
+                side.short[key] ??= n(r[si]);
+            }
+            const all = n(r[1]);
+            if (/largest win/i.test(name)) largest = all;
+            if (/gross profit/i.test(name)) gross = all;
+        }
+        out[w] = { ...side, largestShare: largest != null && gross ? (Math.abs(largest) / Math.abs(gross)) * 100 : null };
+    }
+    return out.is || out.oos ? out : null;
 }
 
 /** Current loop card in the open chat (null when no loop is shown). */

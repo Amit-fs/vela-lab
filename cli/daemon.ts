@@ -1,4 +1,4 @@
-import { readStrategies, readTries, type BestTry, type FoundStrategy } from './strategies';
+import { ranked, readStrategies, readTries, type BestTry, type FoundStrategy } from './strategies';
 import { spawn } from 'node:child_process';
 import { openSync, writeFileSync, rmSync } from 'node:fs';
 import { BIN, HOME, LOOP_BIN, P, SEARCH_BIN, pidAlive, readConfig, readJson } from './paths';
@@ -83,7 +83,7 @@ export async function status(): Promise<Status> {
         vela: { enabled: cfg.vela.enabled, ...(await velaState(cfg.vela.port)), port: cfg.vela.port },
         loopRunning: !!pidAlive(P.loopPid),
         loop: readJson(P.loop),
-        strategies: readStrategies(),
+        strategies: ranked(readStrategies()),
         tries: readTries(),
         home: HOME,
     };
