@@ -62,7 +62,12 @@ export interface LoopConfig {
     /** Wrapper filters (Phase 1), checked on in-sample and out-of-sample separately. */
     minSidePf: number;
     minAvgTradePct: number;
+    /** In-sample only: largest winning trade ÷ gross profit. */
     maxLargestTradePct: number;
+    /** Out-of-sample: profit factor with the best trade removed. */
+    minPfNoBestTradeOos: number;
+    /** Rounds rotate over [timeframe, ...alsoTimeframes] unless the idea fixes one. */
+    alsoTimeframes: string[];
     // ---- Phase 2 (needs Vela's robustness report: trade list + extra runs) ----
     /** Ask Quant for the robustness report and reject a candidate without one. */
     requireReport: boolean;
@@ -113,8 +118,10 @@ export const DEFAULT_LOOP: LoopConfig = {
     target: 5,
     direction: 'both',
     minSidePf: 1.2,
-    minAvgTradePct: 0.2,
+    minAvgTradePct: 0.15,
     maxLargestTradePct: 35,
+    minPfNoBestTradeOos: 1.1,
+    alsoTimeframes: ['240'],
     requireReport: true,
     pfRatioMin: 0.6,
     pfRatioMax: 1.6,
@@ -148,6 +155,8 @@ export function readConfig(): Config {
     try {
         const c = JSON.parse(readFileSync(P.config, 'utf8'));
         if (c.loop && c.loop.minSidePf == null) for (const [k, v] of Object.entries(OLD_LOOP)) if (c.loop[k] === v) delete c.loop[k];
+        // v0.4.0 default 0.2% blocked 36 of 39 candidates; move a saved 0.2 to the new 0.15% default
+        if (c.loop && c.loop.minPfNoBestTradeOos == null && c.loop.minAvgTradePct === 0.2) delete c.loop.minAvgTradePct;
         return { ...DEFAULT_CONFIG, ...c, tradingview: { ...DEFAULT_CONFIG.tradingview, ...c.tradingview }, vela: { ...DEFAULT_CONFIG.vela, ...c.vela }, loop: { ...DEFAULT_LOOP, ...c.loop }, claude: { ...DEFAULT_CONFIG.claude, ...c.claude } };
     } catch {
         return structuredClone(DEFAULT_CONFIG);

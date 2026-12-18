@@ -99,7 +99,7 @@ async function printStats(): Promise<void> {
             console.log('\n  ' + c.d('#   idea                                   attempts  best so far                        goals   result'));
             for (const r of rounds) {
                 const v = r.vela;
-                const res = r.passed ? c.g('✓ found') : r.velaPassed ? c.r('✗ filtered') : r.endedAt ? c.d('no') : c.y('running');
+                const res = r.passed ? c.g('✓ found') : r.vela?.best && r.endedAt ? c.r('✗ filtered') : r.endedAt ? c.d('no') : c.y('running');
                 console.log(`  ${String(r.n).padEnd(3)} ${String(r.idea ?? '').slice(0, 38).padEnd(38)} ${String(v?.attempts ?? 0).padStart(8)}  ${String(v?.best ?? '—').slice(0, 33).padEnd(33)} ${(v?.meets ? v.meets.join('/') : '—').padEnd(7)} ${res}`);
             }
             const attempts = rounds.reduce((a, r) => a + (r.vela?.attempts ?? 0), 0);

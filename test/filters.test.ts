@@ -18,8 +18,12 @@ describe('Phase 1 filters', () => {
         expect(failed(r)).toEqual([]);
         expect(r.pass).toBe(true);
     });
-    it('rejects Vela ❌, thin OOS sample, high PBO, deep drawdown and thin edge', () => {
-        expect(failed(applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['120', '40'], ['10%', '12%'], false), DEFAULT_LOOP, null))).toContain('Vela’s own marks');
+    it('does not gate on Vela ❌ marks', () => {
+        const r = applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['120', '40'], ['10%', '12%'], false), DEFAULT_LOOP, null);
+        expect(r.pass).toBe(true);
+        expect(r.checks.find((c) => c.name === 'Vela’s own marks')?.pass).toBeNull();
+    });
+    it('rejects thin OOS sample, high PBO, deep drawdown and thin edge', () => {
         expect(failed(applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['120', '22'], ['10%', '12%']), DEFAULT_LOOP, null))).toContain('Trades');
         expect(failed(applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['120', '40'], ['10%', '45%']), DEFAULT_LOOP, null))).toContain('PBO');
         expect(failed(applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['12%', '4%'], ['120', '40'], ['10%', '12%']), DEFAULT_LOOP, null))).toContain('Max drawdown');
@@ -32,7 +36,15 @@ describe('Phase 1 filters', () => {
         };
         const r = applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['120', '40'], ['10%', '12%']), DEFAULT_LOOP, sides);
         expect(r.sides).toEqual({ long: true, short: false });
-        expect(failed(r)).toEqual(['Largest trade share']);
+        // OOS PF 1.6 × (1 − 60%) = 0.64 < 1.1
+        expect(failed(r)).toEqual(['OOS PF without the best trade']);
+        sides.is.largestShare = 40;
+        sides.oos.largestShare = 25; // 1.6 × 0.75 = 1.2
+        expect(failed(applyFilters(crit(['30%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['120', '40'], ['10%', '12%']), DEFAULT_LOOP, sides))).toEqual(['Largest trade share']);
+    });
+    it('average trade gate is 0.15% after costs', () => {
+        expect(DEFAULT_LOOP.minAvgTradePct).toBe(0.15);
+        expect(failed(applyFilters(crit(['32%', '12%'], ['1.8', '1.6'], ['5%', '4%'], ['200', '70'], ['10%', '12%']), DEFAULT_LOOP, null))).toEqual([]);
     });
     it('real annualised return; CAGR/Calmar dropped', () => {
         expect(annualised(10, 365)).toBeCloseTo(10);

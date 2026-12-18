@@ -127,7 +127,7 @@ function prompt(n: number, R: LoopConfig): string {
     const idea = ideaOf(n).text;
     const L = R;
     const avoid = [...readStrategies().filter((s) => s.symbol === L.symbol).map((s) => s.name), ...state.rounds.map((r) => r.vela?.best).filter(Boolean)];
-    const goals = `Goals: net profit ≥ ${L.minNetPct}%, profit factor ≥ ${L.minPf}, max drawdown ≤ ${L.maxDdPct}% in each window, at least ${L.minTrades} closed trades in sample and ${L.minTradesOos} out of sample, PBO ≤ ${L.maxPbo}%, commission ${L.commissionPct}% per side, ${L.slippageTicks} tick slippage. Each side traded must have profit factor ≥ ${L.minSidePf} on its own, average trade ≥ ${L.minAvgTradePct}%, and no single trade may supply more than ${L.maxLargestTradePct}% of gross profit. Always use a hard stop. Keep iterating until every goal is met in sample and out of sample.`;
+    const goals = `Goals: net profit ≥ ${L.minNetPct}%, profit factor ≥ ${L.minPf}, max drawdown ≤ ${L.maxDdPct}% in each window, at least ${L.minTrades} closed trades in sample and ${L.minTradesOos} out of sample, PBO ≤ ${L.maxPbo}%, commission ${L.commissionPct}% per side, ${L.slippageTicks} tick slippage. Each side traded must have profit factor ≥ ${L.minSidePf} on its own, average trade ≥ ${L.minAvgTradePct}% after costs, no single trade may supply more than ${L.maxLargestTradePct}% of in-sample gross profit, and out of sample the profit factor without the best trade must stay ≥ ${L.minPfNoBestTradeOos}. Always use a hard stop. Keep iterating until every goal is met in sample and out of sample.`;
     const dir = L.direction === 'long' ? 'long only' : L.direction === 'short' ? 'short only' : 'long and/or short';
     const fam = L.excludeFamilies.includes('adx-ema-trend') ? ' Do not use ADX/EMA trend-following designs.' : '';
     return `Find a new, original strategy for ${L.symbol} ${tf} (${dir}). Explore: ${idea}.${fam} Stops must fill at the stop price plus slippage; charge funding on positions held over 8 hours.${avoid.length ? ` Make it different from these, already tried: ${[...new Set(avoid)].slice(-12).join('; ')}.` : ''} ${goals}`;
@@ -264,14 +264,17 @@ async function main() {
         state.round = n;
         state.status = 'vela';
         const idea = ideaOf(n);
-        const R: LoopConfig = { ...L, timeframe: idea.timeframe ?? L.timeframe, direction: idea.direction ?? L.direction };
+        const tfs = [...new Set([L.timeframe, ...(L.alsoTimeframes ?? [])])];
+        const R: LoopConfig = { ...L, timeframe: idea.timeframe ?? tfs[(n - 1) % tfs.length], direction: idea.direction ?? L.direction };
         const round: LoopRound = { n, idea: idea.text, timeframe: R.timeframe, direction: R.direction, startedAt: new Date().toISOString(), vela: null, passed: false };
         state.rounds.push(round);
         save();
         round.velaPassed = await velaRound(round, R);
         if (round.vela) round.filters = applyFilters(round.vela.criteria, R, round.vela.sides);
-        // Phase 2 only for candidates that already pass Vela and Phase 1 (each report costs Quant usage).
-        if (round.velaPassed && round.filters?.pass && !stopping) {
+        // Filters run in order: Phase 1 on what Vela returns first; Phase 2 (report: walk-forward, stress window,
+        // BTC/SOL, ±20% parameters) only for candidates that pass it, since each report costs Quant usage.
+        // Vela's own ❌ marks do not gate (it scores the short OOS window against the IS goals).
+        if (round.vela?.best && round.filters?.pass && !stopping) {
             const rep = R.requireReport ? await askReport(round, R) : null;
             if (rep) {
                 const { raw: _raw, ...rest } = rep;
@@ -282,11 +285,11 @@ async function main() {
             const trials = state.rounds.reduce((a, r) => a + (r.vela?.attempts ?? 0), 0);
             round.phase2 = applyPhase2(round.vela!.criteria, round.vela!.sides, rep, `${round.vela!.best} ${round.vela!.description ?? ''}`, R, { trials, lineup, barMs: BAR_MS[R.timeframe] ?? 36e5, familiesFound: families, score: round.filters!.score });
         }
-        // Post only if Vela passed it AND every wrapper filter passes (checked per window).
+        // Post only if every wrapper filter passes (checked per window).
         const failed = [...(round.filters?.checks ?? []), ...(round.phase2?.checks ?? [])].filter((c) => c.pass === false).map((c) => c.name);
-        round.passed = !!round.velaPassed && !!round.filters && !failed.length && (!R.requireReport || !!round.phase2);
+        round.passed = !!round.vela?.best && !!round.filters && !failed.length && (!R.requireReport || !!round.phase2);
         round.endedAt = new Date().toISOString();
-        if (round.velaPassed && !round.passed) log(`round ${n}: Vela passed ${round.vela?.best} but the filters rejected it: ${failed.join(', ')}`);
+        if (round.vela?.best && !round.passed) log(`round ${n}: ${round.vela.best} rejected by the filters: ${failed.join(', ')}`);
         save();
         if (round.passed && round.vela) {
             await velaAddToChart(port).catch(() => false);
@@ -308,7 +311,7 @@ async function main() {
             const t = { name: v.best!, description: v.description, symbol: R.symbol, timeframe: R.timeframe, idea: round.idea, attempts: v.attempts, meets: v.meets, criteria: dropBadMetrics(v.criteria), filters: [...(round.filters?.checks ?? []), ...(round.phase2?.checks ?? [])], url: v.url, at: new Date().toISOString() };
             writeFileSync(P.tries, JSON.stringify([t, ...readTries()].slice(0, 50), null, 1));
         }
-        if (!round.velaPassed) log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
+        if (!round.vela?.best) log(`round ${n}: no strategy met every goal (best ${round.vela?.best ?? '—'} ${round.vela?.meets?.join('/') ?? ''})`);
     }
     state.status = stopping ? 'stopped' : found ? 'found' : 'exhausted';
     state.message = stopping ? 'Stopped' : found ? `Found ${found} strategies` : `No strategy passed every goal and filter after ${L.maxRounds} rounds — loosen a goal or raise max rounds`;

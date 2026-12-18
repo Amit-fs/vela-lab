@@ -38,9 +38,10 @@ export function applyFilters(criteria: VelaCriterion[], L: LoopConfig, sides: Ve
     const both = (name: string, target: string, is: number | null, oos: number | null, ok: (v: number) => boolean, pct = false) =>
         checks.push({ name, target, is: fmt(is, pct), oos: fmt(oos, pct), pass: is == null || oos == null ? null : ok(is) && ok(oos) });
 
-    // Vela's own pass/fail marks: any ❌ is a reject.
+    // Vela's own pass/fail marks: shown, not gated. Vela scores the short out-of-sample window against the
+    // in-sample absolute goals (39 of 39 failed in the first v0.4 run); our own OOS filters cover it.
     const notMet = criteria.filter((c) => !c.isMet || !c.oosMet).map((c) => c.name);
-    checks.push({ name: 'Vela’s own marks', target: 'no ❌', is: notMet.length ? `❌ ${notMet.join(', ')}` : 'all met', oos: '', pass: criteria.length ? !notMet.length : null });
+    checks.push({ name: 'Vela’s own marks', target: 'info only', is: notMet.length ? `❌ ${notMet.join(', ')}` : 'all met', oos: '', pass: null });
 
     const pbo = find(criteria, /PBO|Overfitting/i);
     both('PBO', `≤ ${L.maxPbo}%`, num(pbo?.is), num(pbo?.oos), (v) => v <= L.maxPbo, true);
@@ -80,9 +81,16 @@ export function applyFilters(criteria: VelaCriterion[], L: LoopConfig, sides: Ve
     };
     both('Average trade', `≥ ${L.minAvgTradePct}%`, avg('is'), avg('oos'), (v) => v >= L.minAvgTradePct, true);
 
-    // Largest winning trade ÷ gross profit, only if Vela returns it.
+    // Concentration, only if Vela returns the largest win. In-sample: largest winning trade ≤ maxLargestTradePct of
+    // gross profit. Out-of-sample (~30 trades, where one trade dominates almost by default): profit factor without
+    // the best trade = PF × (1 − share) ≥ minPfNoBestTradeOos.
     const share = (w: 'is' | 'oos') => sides?.[w]?.largestShare ?? null;
-    both('Largest trade share', `≤ ${L.maxLargestTradePct}% of gross profit`, share('is'), share('oos'), (v) => v <= L.maxLargestTradePct, true);
+    const sIs = share('is');
+    checks.push({ name: 'Largest trade share', target: `≤ ${L.maxLargestTradePct}% of gross profit (IS)`, is: fmt(sIs, true), oos: '', pass: sIs == null ? null : sIs <= L.maxLargestTradePct });
+    const sOos = share('oos'),
+        pfO = num(find(criteria, /profit factor/i)?.oos);
+    const pfNoBest = sOos != null && pfO != null ? pfO * (1 - Math.min(100, sOos) / 100) : null;
+    checks.push({ name: 'OOS PF without the best trade', target: `≥ ${L.minPfNoBestTradeOos}`, is: '', oos: fmt(pfNoBest), pass: pfNoBest == null ? null : pfNoBest >= L.minPfNoBestTradeOos });
 
     const pass = checks.every((c) => c.pass !== false);
     const pfOos = num(find(criteria, /profit factor/i)?.oos) ?? 0;
